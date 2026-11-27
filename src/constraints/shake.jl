@@ -1386,7 +1386,6 @@ function check_position_constraints(sys::System{<:Any, <:Any, FT}, ca::SHAKE_RAT
         end
     end
 
-    KernelAbstractions.synchronize(backend)
     return maximum(cluster_maxes) < ustrip(ca.dist_tolerance)
 end
 
@@ -1411,7 +1410,6 @@ function check_velocity_constraints(sys::System{<:Any, <:Any, FT}, ca::SHAKE_RAT
         end
     end
 
-    KernelAbstractions.synchronize(backend)
     return maximum(cluster_maxes) < ustrip(ca.vel_tolerance)
 end
 
