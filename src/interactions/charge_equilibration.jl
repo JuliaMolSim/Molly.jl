@@ -1520,7 +1520,6 @@ end
 
 function write_charges!(sys, q, backend)
     sys.atoms .= write_atom_charge.(sys.atoms, q)
-    synchronize(backend)
     return nothing
 end
 

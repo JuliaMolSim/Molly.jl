@@ -2440,7 +2440,6 @@ function bonds!(
         bond_dist_cutoff_sq,
         inter.smoothness_correction,
     )
-    synchronize(backend)
 
     Δ′ = inter.state.Δ         # uncorrected overcoordination
     Δ′_boc = inter.state.Δ_boc     # second uncorrected overcoordination
@@ -5341,7 +5340,6 @@ function enzyme_forces_and_energy(sys, inter::ReaxFF, eem::ElectronegativityEqua
         eem.η, eem.χ, eem.state.mχ, eem.type_ids;
         ndrange=eem.n_atoms,
     )
-    synchronize(backend)
 
     fill!(eem.state.q, sum(eem.state.q) / eem.n_atoms)
     eem.state.history_count = 0

@@ -506,7 +506,6 @@ function accumulate_shake_virial_gpu!(coords_ref, values_before, values_after, m
     accumulate_shake_cluster23_virial_gpu!(coords_ref, values_before, values_after, ms,
                                            boundary, ca.angle_clusters, context, backend,
                                            block_size)
-    KernelAbstractions.synchronize(backend)
     return context
 end
 
@@ -1263,7 +1262,6 @@ function apply_position_constraints!(sys::System,
     N_angle_clusters = length(ca.angle_clusters)
 
     backend = get_backend(r_pre_unconstrained_update)
-    KernelAbstractions.synchronize(backend)
     on_gpu = sys.coords isa AbstractGPUArray
     ms = masses(sys)
 
@@ -1304,7 +1302,6 @@ function apply_position_constraints!(sys::System,
                         sys.boundary)
     end
 
-    KernelAbstractions.synchronize(backend)
     if sys.coords isa AbstractGPUArray
         accumulate_shake_position_virial_gpu!(r_pre_unconstrained_update, coords_before,
                                               sys.coords, masses(sys), sys.boundary, ca,
@@ -1329,7 +1326,6 @@ function apply_velocity_constraints!(sys::System, ca::SHAKE_RATTLE; context=noth
     N_angle_clusters = length(ca.angle_clusters)
 
     backend = get_backend(sys.velocities)
-    KernelAbstractions.synchronize(backend)
     on_gpu = sys.velocities isa AbstractGPUArray
     ms = masses(sys)
 
@@ -1359,7 +1355,6 @@ function apply_velocity_constraints!(sys::System, ca::SHAKE_RATTLE; context=noth
                          sys.velocities, ms, sys.boundary)
     end
 
-    KernelAbstractions.synchronize(backend)
     if sys.velocities isa AbstractGPUArray
         accumulate_rattle_velocity_virial_gpu!(sys.coords, velocities_before, sys.velocities,
                                                masses(sys), sys.boundary, ca, context, backend,
