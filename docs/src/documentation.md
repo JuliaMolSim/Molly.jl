@@ -224,7 +224,8 @@ simulate!(sys, simulator, 1_000)
 ```
 To use another GPU package, just swap out `CUDA` for your desired package and `CuArray` for your desired array type.
 The device to run on can be changed with `device!`, e.g. `device!(1)`.
-On CUDA a few extra optimizations are used: the pairwise kernels are compiled with fast math for `Float32`, see [Fast math](@ref), and the specific and general interactions run on a second stream at the same time as the pairwise interactions.
+On CUDA and AMD GPUs a few extra optimizations are used: the pairwise kernels are compiled with fast math for `Float32`, see [Fast math](@ref), and the specific and general interactions run on a second stream at the same time as the pairwise interactions.
+On AMD GPUs with 64-wide wavefronts the tiled pairwise kernels of [`GPUNeighborFinder`](@ref) process each tile with a whole wavefront.
 
 The number of GPU threads used for the GPU kernels can be tuned with the environmental variables `MOLLY_GPUNTHREADS_PAIRWISE`, `MOLLY_GPUNTHREADS_SPECIFIC`, `MOLLY_GPUNTHREADS_DISTANCENF`, `MOLLY_GPUNTHREADS_CELLLIST`, `MOLLY_GPUNTHREADS_COPY`, `MOLLY_GPUNTHREADS_IMPLICIT` and `MOLLY_GPUTILES_IMPLICIT`.
 In general these should only be changed if GPU memory errors occur on smaller GPUs.

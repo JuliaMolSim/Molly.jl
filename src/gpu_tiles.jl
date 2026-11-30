@@ -26,8 +26,10 @@
 #   indexed by the lane in the segment `tile_lane` and the tile of the work-group by
 #   `group_tile`, see "Segments of sub-groups" below. With sub-groups of 32 work-items, as on
 #   NVIDIA, Intel and Apple GPUs and AMD RDNA GPUs, a segment is a sub-group. A sub-group of
-#   64 work-items, as the wavefronts of other AMD GPUs, holds two segments, which process
-#   different tiles.
+#   64 work-items, as the wavefronts of other AMD GPUs, holds two segments. They process
+#   different tiles in most kernels, and the same tile in the force and energy kernels,
+#   which then take alternate iterations of the loop over the pairs, see "Tiles of 64
+#   work-items".
 # The kernels need a 1-D work-group of `32 * k` work-items to consist of `k` segments,
 #   which `KI.supports_linear_subgroups` guarantees. Work-groups hold several tiles only on
 #   backends whose sub-groups can take different branches,
@@ -1493,39 +1495,42 @@ function launch_force_tiles!(buffers, sys::System{D, <:Any, T, TH}, pairwise_int
     num_pairs = buffers.num_pairs
     num_pairs > 0 || return buffers
     backend = get_backend(sys.coords)
-    block_y = tiles_per_group(backend, block_y)
+    W = tile_sub_group_width(backend)
+    paired = tile_paired(backend, W)
+    block_y = kernel_tiles_per_group(backend, block_y, paired)
     kernel_backend, options = tile_kernel_config(backend, T, maxregs)
     uses_vel = any_uses_velocity(pairwise_inters)
     launch_force_tiles!(kernel_backend, options, buffers, sys, pairwise_inters, Val(needs_vir),
-                        step_n, Val(Int(block_y)), tile_sub_group_width(backend), Val(uses_vel),
-                        inner, r_cut2_val)
+                        step_n, Val(Int(block_y)), W, Val(paired), Val(uses_vel), inner,
+                        r_cut2_val)
     return buffers
 end
 
 function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:Any, T, TH},
                              pairwise_inters, ::Val{needs_vir}, step_n, ::Val{block_y},
-                             ::Val{W}, ::Val{uses_vel}, inner,
-                             ::Val{r_cut2}) where {D, T, TH, needs_vir, block_y, W, uses_vel,
-                                                   r_cut2}
+                             ::Val{W}, ::Val{paired}, ::Val{uses_vel}, inner,
+                             ::Val{r_cut2}) where {D, T, TH, needs_vir, block_y, W, paired,
+                                                   uses_vel, r_cut2}
     N = length(sys.coords)
     args = (buffers.fs_mat_reordered, buffers.virial_slots, buffers.coords_reordered,
             buffers.velocities_reordered, buffers.atoms_reordered, Val(N), Val(r_cut2),
             Val(sys.force_units), pairwise_inters, sys.boundary, step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T), Val(TH),
-            Val(D), Val(block_y), Val(W), Val(uses_vel), buffers.interacting_tiles_i,
+            Val(D), Val(block_y), Val(W), Val(paired), Val(uses_vel),
+            buffers.interacting_tiles_i,
             buffers.interacting_tiles_j, buffers.interacting_tiles_type,
             buffers.interacting_tiles_diag, buffers.num_interacting_tiles,
             buffers.interacting_tiles_overflow, inner)
     kernel = tile_kernel(kernel_backend, force_kernel!, args, options)
+    items = kernel_tile_items(Val(paired)) * block_y
     # A kernel with many registers can allow fewer work-items than the requested tiles
-    if TILE_WIDTH * block_y > KI.max_work_group_size(kernel)
+    if items > KI.max_work_group_size(kernel)
         by = clamp_block_y(block_y, _ -> 0, typemax(Int), KI.max_work_group_size(kernel))
         return launch_force_tiles!(kernel_backend, options, buffers, sys, pairwise_inters,
-                                   Val(needs_vir), step_n, Val(Int(by)), Val(W), Val(uses_vel),
-                                   inner, Val(r_cut2))
+                                   Val(needs_vir), step_n, Val(Int(by)), Val(W),
+                                   Val(paired), Val(uses_vel), inner, Val(r_cut2))
     end
-    kernel(args...; numgroups=cld(buffers.num_pairs, block_y),
-           workgroupsize=TILE_WIDTH * block_y)
+    kernel(args...; numgroups=cld(buffers.num_pairs, block_y), workgroupsize=items)
     return buffers
 end
 
@@ -1535,37 +1540,40 @@ function launch_energy_tiles!(pe_vec_nounits, buffers, sys::System{D, <:Any, T, 
     num_pairs = buffers.num_pairs
     num_pairs > 0 || return pe_vec_nounits
     backend = get_backend(sys.coords)
-    block_y = tiles_per_group(backend, block_y)
+    W = tile_sub_group_width(backend)
+    paired = tile_paired(backend, W)
+    block_y = kernel_tiles_per_group(backend, block_y, paired)
     kernel_backend, options = tile_kernel_config(backend, T, nothing)
     uses_vel = any_uses_velocity(pairwise_inters)
     launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers, sys,
-                         pairwise_inters, step_n, Val(Int(block_y)),
-                         tile_sub_group_width(backend), Val(uses_vel), inner, r_cut2_val)
+                         pairwise_inters, step_n, Val(Int(block_y)), W, Val(paired),
+                         Val(uses_vel), inner, r_cut2_val)
     return pe_vec_nounits
 end
 
 function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
                               sys::System{D, <:Any, T, TH}, pairwise_inters, step_n,
-                              ::Val{block_y}, ::Val{W}, ::Val{uses_vel}, inner,
-                              ::Val{r_cut2}) where {D, T, TH, block_y, W, uses_vel, r_cut2}
+                              ::Val{block_y}, ::Val{W}, ::Val{paired}, ::Val{uses_vel},
+                              inner, ::Val{r_cut2}) where {D, T, TH, block_y, W, paired,
+                                                           uses_vel, r_cut2}
     N = length(sys.coords)
     args = (pe_vec_nounits, buffers.coords_reordered, buffers.velocities_reordered,
             buffers.atoms_reordered, Val(N), Val(r_cut2), Val(sys.energy_units),
             pairwise_inters, sys.boundary, step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(T), Val(TH), Val(D),
-            Val(block_y), Val(W), Val(uses_vel), buffers.interacting_tiles_i,
+            Val(block_y), Val(W), Val(paired), Val(uses_vel), buffers.interacting_tiles_i,
             buffers.interacting_tiles_j, buffers.interacting_tiles_type,
             buffers.interacting_tiles_diag, buffers.num_interacting_tiles,
             buffers.interacting_tiles_overflow, inner)
     kernel = tile_kernel(kernel_backend, energy_kernel!, args, options)
-    if TILE_WIDTH * block_y > KI.max_work_group_size(kernel)
+    items = kernel_tile_items(Val(paired)) * block_y
+    if items > KI.max_work_group_size(kernel)
         by = clamp_block_y(block_y, _ -> 0, typemax(Int), KI.max_work_group_size(kernel))
         return launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers, sys,
                                     pairwise_inters, step_n, Val(Int(by)), Val(W),
-                                    Val(uses_vel), inner, Val(r_cut2))
+                                    Val(paired), Val(uses_vel), inner, Val(r_cut2))
     end
-    kernel(args...; numgroups=cld(buffers.num_pairs, block_y),
-           workgroupsize=TILE_WIDTH * block_y)
+    kernel(args...; numgroups=cld(buffers.num_pairs, block_y), workgroupsize=items)
     return pe_vec_nounits
 end
 
@@ -2404,24 +2412,33 @@ Called by every work-item of the segment, of a sub-group of width `W`.
 end
 
 # As above for the cutoff `r_cut`
+# With `paired`, see "Tiles of 64 work-items", both segments of the sub-group hold the atoms
+#   of block j, so a vote over the sub-group gives the result rather than a reduction over
+#   the segment, and the result is uniform over the sub-group
 @inline function tile_single_image(coords_i, coords_j, ref_j,
                                    boundary::Union{CubicBoundary, RectangularBoundary}, r_cut,
-                                   ::Val{W}) where W
+                                   ::Val{W}, ::Val{paired}=Val(false)) where {W, paired}
     d2 = ustrip(sum(abs2, coords_j - ref_j))
-    offset = Int32(TILE_WIDTH ÷ 2)
-    while offset > Int32(0)
-        d2 = max(d2, tile_shfl_xor(d2, offset, Val(W)))
-        offset >>= Int32(1)
+    if !paired
+        offset = Int32(TILE_WIDTH ÷ 2)
+        while offset > Int32(0)
+            d2 = max(d2, tile_shfl_xor(d2, offset, Val(W)))
+            offset >>= Int32(1)
+        end
     end
     # A plain comparison rather than `minimum`, which handles NaN and signed zeros with
     #   several instructions per element on every tile
     min_side = reduce((a, b) -> ifelse(a < b, a, b), boundary.side_lengths)
     max_d = min_side / 2 - r_cut
     valid = max_d > zero(max_d) && d2 < ustrip(max_d^2)
+    if paired
+        valid = KI.sub_group_all(valid)
+    end
     return valid, image_closest(coords_i, ref_j, boundary)
 end
 
-@inline tile_single_image(coords_i, coords_j, ref_j, boundary, r_cut, ::Val) = (false, coords_i)
+@inline tile_single_image(coords_i, coords_j, ref_j, boundary, r_cut, ::Val,
+                          ::Val=Val(false)) = (false, coords_i)
 
 # The image of `c` closest to `p` in a rectangular box, which is `c` unless they are more
 #   than half a box side apart in a dimension
@@ -2606,15 +2623,21 @@ otherwise there are none. With `single_image` the displacements are found from
 With `refresh_inner` the inner masks of the dynamic pruning are found too, from the pairs
 within the squared inner cutoff `r_inner2`, see `InnerTileMasks`, and returned with the
 accumulators.
+With `paired`, see "Tiles of 64 work-items", the iterations are taken two at a time, the
+first by the segment with `half == 0` and the second by the one with `half == 1`, which
+has none on the last pass when the number of iterations is odd. The mask is the same for
+both segments, so the loop is. Each segment returns the forces on the i and j atoms and
+the inner mask bits of its iterations.
 =#
 @inline function tile_pair_forces(force_i, vir, fj, sh_stage, sh_vel, diag_mask,
                         eligible_bitmask, special_bitmask, ::Val{has_exceptions},
                         ::Val{single_image}, lane, segment, coords_i, coords_i_image, atoms_i,
                         vel_i, ::Type{A}, shuf_syms, ::Val{uses_vel}, inters_tuple, boundary,
                         step_n, ::Val{r_cut2}, refresh_inner, r_inner2, ::Val{force_units},
-                        ::Val{needs_vir}, ::Val{D}, ::Type{T},
-                        ::Val{W}) where {has_exceptions, single_image, A, uses_vel, r_cut2,
-                                         force_units, needs_vir, D, T, W}
+                        ::Val{needs_vir}, ::Val{D}, ::Type{T}, ::Val{W}, half,
+                        ::Val{paired}) where {has_exceptions, single_image, A, uses_vel,
+                                              r_cut2, force_units, needs_vir, D, T, W,
+                                              paired}
     a = Int32(1)
     w = Int32(TILE_WIDTH)
     inner_mask = UInt32(0)
@@ -2622,6 +2645,9 @@ accumulators.
     @inbounds while active != UInt32(0)
         m = Int32(trailing_zeros(active))
         active &= active - UInt32(1)
+        if paired
+            m, valid, active = paired_iteration(m, active, half)
+        end
         slot = ((lane - a + m) & Int32(31)) + a
         js = sh_stage[slot, segment]
         coords_j = js.coords
@@ -2634,18 +2660,25 @@ accumulators.
             excl = (eligible_bitmask >> (w - slot)) | (eligible_bitmask << slot)
             spec = (special_bitmask >> (w - slot)) | (special_bitmask << slot)
             eligible = (excl & 0x1) == true
+            if paired
+                eligible &= valid
+            end
             condition = eligible && r2 <= r_cut2
             special = (spec & 0x1) == true
         else
             eligible = true
             condition = r2 <= r_cut2
+            if paired
+                eligible = valid
+                condition &= valid
+            end
             special = false
         end
         if refresh_inner && tile_any(eligible && r2 <= r_inner2, Val(W))
             inner_mask |= UInt32(1) << m
         end
 
-        if tile_evaluates_pairs(condition, Val(W))
+        if tile_evaluates_pairs(condition, Val(W), Val(paired))
             f = condition ? sum_pairwise_forces_gpu(
                 inters_tuple, dr, atoms_i, atoms_j, Val(force_units),
                 special, coords_i, coords_j, boundary, vel_i, vel_j, step_n
@@ -2664,6 +2697,20 @@ accumulators.
     return force_i, vir, fj, inner_mask
 end
 
+#=
+With `paired`, the iteration of the loop over the pairs of a full tile of the segment
+`half`, from the first iteration `m` of the pass, and the mask of the iterations after it
+`active`, and whether the segment has an iteration. Returns these and the mask of the
+iterations after the pass. See `tile_pair_forces`.
+=#
+@inline function paired_iteration(m, active, half)
+    # The second segment has no iteration on the last pass of an odd number
+    has_2 = (active != UInt32(0))
+    m_2 = Int32(trailing_zeros(active)) & Int32(TILE_WIDTH - 1)
+    first_half = (half == Int32(0))
+    return ifelse(first_half, m, m_2), first_half | has_2, active & (active - UInt32(1))
+end
+
 # The cutoff for `tile_single_image` in the force kernel, and the squared inner cutoff and
 #   the store of an inner mask, see `InnerTileMasks`
 @inline single_image_cutoff(::Nothing, refresh_inner, ::Val{r_cut2}) where {r_cut2} = sqrt(r_cut2)
@@ -2676,9 +2723,128 @@ end
 @inline store_inner_mask!(inner, idx, mask) = (@inbounds inner.masks[idx] = mask; nothing)
 
 #=
+Parts 2 to 4 of `force_kernel!`, the tiles of the last column and the diagonal tiles,
+added to the accumulators of atom i `force_i` and the virial `vir`. The forces on the j
+atoms of the tiles of the last column are added here. Run by every work-item of a segment.
+This is spliced into `force_kernel!` with its variables, after Part 1, or with `paired`
+before it, rather than called as a function, which gives the same code without `paired` as
+when it was written in the kernel.
+=#
+macro edge_tile_forces()
+    return esc(quote
+        # Part 2: Boundary column tiles
+        if j == n_blocks && i < n_blocks
+            @inbounds coords_i = coords[index_i]
+            @inbounds vel_i = velocities[index_i]
+            @inbounds atoms_i = atoms[index_i]
+
+            eligible_bitmask, special_bitmask = tile_exception_masks(tile_exceptions, i, j,
+                                                        lane, n_blocks, r, Val(N))
+
+            # The trip count is uniform across the segment
+            @inbounds for m in a:r
+                idx_j = j_0_tile + m
+                coords_j = coords[idx_j]
+                vel_j = velocities[idx_j]
+                atoms_j = atoms[idx_j]
+
+                dr = vector(coords_i, coords_j, boundary)
+                r2 = sum(abs2, dr)
+                excl = (eligible_bitmask >> (w - m)) | (eligible_bitmask << m)
+                spec = (special_bitmask >> (w - m)) | (special_bitmask << m)
+
+                condition = (excl & 0x1) == true && r2 <= r_cut2
+
+                if tile_any(condition, Val(W))
+                    f = condition ? sum_pairwise_forces_gpu(
+                        inters_tuple, dr, atoms_i, atoms_j, Val(force_units),
+                        (spec & 0x1) == true, coords_i, coords_j, boundary, vel_i, vel_j,
+                        step_n
+                    ) : zero_pairwise_force(dr, force_units)
+
+                    fi = stripped_force(f, Val(D), T)
+                    force_i += fi
+                    # The force on atom j from the whole segment, added once
+                    fj = tile_sum(fi, Val(W))
+                    if lane == a
+                        atomic_add_columns!(fs_mat, fj, idx_j)
+                    end
+
+                    if needs_vir
+                        vir = add_pair_virial(vir, fi, dr)
+                    end
+                end
+            end
+        end
+
+        # Part 3: Diagonal tiles, and Part 4: the terminal corner tile
+        # Lane `lane` evaluates the pairs with the atoms `m > lane` of the tile, up to `r`
+        #   for the terminal corner tile. The loop runs the same 31 iterations on all lanes,
+        #   so that the force on atom `m` can be passed to lane `m` with a shuffle: at
+        #   iteration `t`, lane `m` receives it from lane `m - t`.
+        if i == j
+            n_tile = (i == n_blocks) ? r : w
+            in_tile = lane <= n_tile
+            if in_tile
+                @inbounds coords_i = coords[index_i]
+                @inbounds vel_i = velocities[index_i]
+                @inbounds atoms_i = atoms[index_i]
+            else
+                # Placeholders for the lanes past the last atom, which evaluate no pair
+                @inbounds coords_i = coords[i_0_tile + a]
+                @inbounds vel_i = velocities[i_0_tile + a]
+                @inbounds atoms_i = atoms[i_0_tile + a]
+            end
+
+            eligible_bitmask, special_bitmask = tile_exception_masks(tile_exceptions, i, j,
+                                                        lane, n_blocks, r, Val(N))
+
+            fj = zero(SVector{D, T})
+            @inbounds for t in a:(w - a)
+                m = lane + t
+                fi = zero(SVector{D, T})
+                if in_tile && m <= n_tile
+                    idx_j = j_0_tile + m
+                    coords_j = coords[idx_j]
+                    vel_j = velocities[idx_j]
+                    atoms_j = atoms[idx_j]
+
+                    dr = vector(coords_i, coords_j, boundary)
+                    r2 = sum(abs2, dr)
+                    excl = (eligible_bitmask >> (w - m)) | (eligible_bitmask << m)
+                    spec = (special_bitmask >> (w - m)) | (special_bitmask << m)
+                    condition = (excl & 0x1) == true && r2 <= r_cut2
+
+                    f = condition ? sum_pairwise_forces_gpu(
+                        inters_tuple, dr, atoms_i, atoms_j, Val(force_units),
+                        (spec & 0x1) == true, coords_i, coords_j, boundary, vel_i, vel_j,
+                        step_n
+                    ) : zero_pairwise_force(dr, force_units)
+
+                    fi = stripped_force(f, Val(D), T)
+                    force_i += fi
+
+                    if needs_vir
+                        vir = add_pair_virial(vir, fi, dr)
+                    end
+                end
+                # Lanes `lane <= t` have no lane `lane - t`, they get the value of another
+                #   lane which is not used
+                f_recv = tile_rotate(fi, t, lane, Val(W))
+                if lane > t
+                    fj += f_recv
+                end
+            end
+
+            force_i -= fj
+        end
+    end)
+end
+
+#=
     force_kernel!(fs_mat, global_virial, coords, velocities, atoms, N, r_cut2, force_units,
                   inters_tuple, boundary, step_n, tile_exceptions, needs_vir, T, TH, D,
-                  block_y, W, uses_vel, interacting_tiles_i, interacting_tiles_j,
+                  block_y, W, paired, uses_vel, interacting_tiles_i, interacting_tiles_j,
                   interacting_tiles_type, interacting_tiles_diag, num_interacting_tiles,
                   interacting_tiles_overflow, inner)
 
@@ -2693,6 +2859,8 @@ Execution model:
   `group_tile(Val(W))` selects the tile.
 - The kernel keeps the `i`-atom contribution in registers and passes the `j`-atom
   contributions between lanes with shuffles, then atomically adds both to `fs_mat`.
+- With `paired`, the two segments of a work-group of 64 work-items process one tile, see
+  "Tiles of 64 work-items".
 
 Tile cases:
 1. Full off-diagonal tiles.
@@ -2731,11 +2899,12 @@ function force_kernel!(
     ::Val{D},
     ::Val{block_y},
     ::Val{W},
+    ::Val{paired},
     ::Val{uses_vel},
     interacting_tiles_i, interacting_tiles_j, interacting_tiles_type,
     interacting_tiles_diag, num_interacting_tiles,
     interacting_tiles_overflow, inner) where {N, r_cut2, A, force_units, needs_vir, T, TH, D,
-                                              block_y, W, uses_vel}
+                                              block_y, W, paired, uses_vel}
 
     a = Int32(1)
     w = Int32(TILE_WIDTH)
@@ -2752,6 +2921,13 @@ function force_kernel!(
 
     lane = tile_lane(Val(W))
     segment = group_tile(Val(W))
+    # With `paired` both segments of the work-group process its tile, and `half` is the
+    #   segment of the work-item from 0, see "Tiles of 64 work-items"
+    half = Int32(0)
+    if paired
+        half = segment - a
+        segment = a
+    end
     idx = (KI.get_group_id(Int32).x - a) * Int32(block_y) + segment
 
     # Local memory for the staged j-atom data (coords/atoms/velocities) of the full tiles.
@@ -2765,8 +2941,13 @@ function force_kernel!(
     sh_stage = KI.localmemory(JT, Val((TILE_WIDTH, block_y)))
     sh_vel = uses_vel ? KI.localmemory(eltype(velocities_var), Val((TILE_WIDTH, block_y))) :
                         nothing
+    # With `paired`, the forces that each work-item passes to the other segment, and the
+    #   inner mask bits that the second segment passes to the first
+    sh_force = paired ? KI.localmemory(SVector{D, T}, Val(2 * TILE_WIDTH)) : nothing
+    sh_mask = paired ? KI.localmemory(UInt32, Val(1)) : nothing
 
-    # The conditions of these returns are uniform across the segment
+    # The conditions of these returns are uniform across the segment, or with `paired`
+    #   across the work-group
     @inbounds if interacting_tiles_overflow_ro[1] != 0
         return nothing
     end
@@ -2806,9 +2987,27 @@ function force_kernel!(
 
     force_i = zero(SVector{D, T})
     vir = zero(SMatrix{D, D, T})
+    # The forces on the j atoms and the inner mask bits of a full tile, which the segments
+    #   combine at the end with `paired`
+    fj_tile = zero(SVector{D, T})
+    inner_mask = UInt32(0)
 
     j_0_tile = (j - a) * w
     index_j = j_0_tile + lane
+
+    # With `paired`, Parts 2 to 4 by the first segment, see `@edge_tile_forces`, before
+    #   Part 1 and with accumulators of their own that are added at the end. Otherwise the
+    #   compiler does not know that the parts are exclusive, and copies the accumulators
+    #   of Part 1 for those of Parts 2 to 4, at every iteration of its loops.
+    if paired
+        force_i_edge, vir_edge = let force_i = zero(SVector{D, T}),
+                                     vir = zero(SMatrix{D, D, T})
+            if half == Int32(0) && !(j < n_blocks && i < j)
+                @edge_tile_forces
+            end
+            force_i, vir
+        end
+    end
 
     # Part 1: Standard non-diagonal tiles
     if j < n_blocks && i < j
@@ -2817,14 +3016,16 @@ function force_kernel!(
         @inbounds atoms_i = atoms[index_i]
 
         # Stage this tile's j-atom data into local memory once, then index it by slot
-        # each iteration
+        # each iteration, by the first segment with `paired`
         @inbounds coords_j_lane = coords[index_j]
-        @inbounds sh_stage[lane, segment] = JStage(coords_j_lane,
-                                    atom_shuffle_payload(atoms[index_j], shuf_syms))
-        if uses_vel
-            @inbounds sh_vel[lane, segment] = velocities[index_j]
+        if half == Int32(0)
+            @inbounds sh_stage[lane, segment] = JStage(coords_j_lane,
+                                        atom_shuffle_payload(atoms[index_j], shuf_syms))
+            if uses_vel
+                @inbounds sh_vel[lane, segment] = velocities[index_j]
+            end
         end
-        tile_barrier(Val(W))
+        tile_stage_barrier(Val(W), Val(paired))
 
         # The displacements are found from the image of atom i closest to the first atom
         #   of block j when that gives the minimum image of every pair within the cutoff,
@@ -2832,7 +3033,7 @@ function force_kernel!(
         single_image, coords_i_image = tile_single_image(coords_i, coords_j_lane,
                                     @inbounds(sh_stage[a, segment].coords), boundary,
                                     single_image_cutoff(inner, refresh_inner, Val(r_cut2)),
-                                    Val(W))
+                                    Val(W), Val(paired))
 
         fj = zero(SVector{D, T})
         r_inner2 = inner_sq_cutoff(inner, Val(r_cut2))
@@ -2845,14 +3046,14 @@ function force_kernel!(
                             lane, segment, coords_i, coords_i_image, atoms_i, vel_i, A,
                             shuf_syms, Val(uses_vel), inters_tuple, boundary, step_n,
                             Val(r_cut2), refresh_inner, r_inner2, Val(force_units),
-                            Val(needs_vir), Val(D), T, Val(W))
+                            Val(needs_vir), Val(D), T, Val(W), half, Val(paired))
             else
                 force_i, vir, fj, inner_mask = tile_pair_forces(force_i, vir, fj, sh_stage,
                             sh_vel, diag_mask, UInt32(0), UInt32(0), Val(false), Val(false),
                             lane, segment, coords_i, coords_i_image, atoms_i, vel_i, A,
                             shuf_syms, Val(uses_vel), inters_tuple, boundary, step_n,
                             Val(r_cut2), refresh_inner, r_inner2, Val(force_units),
-                            Val(needs_vir), Val(D), T, Val(W))
+                            Val(needs_vir), Val(D), T, Val(W), half, Val(paired))
             end
         else # EXCLUDED
             # These tiles are few enough that the minimum image of each pair is used
@@ -2863,118 +3064,26 @@ function force_kernel!(
                         Val(false), lane, segment, coords_i, coords_i_image, atoms_i, vel_i,
                         A, shuf_syms, Val(uses_vel), inters_tuple, boundary, step_n,
                         Val(r_cut2), refresh_inner, r_inner2, Val(force_units),
-                        Val(needs_vir), Val(D), T, Val(W))
+                        Val(needs_vir), Val(D), T, Val(W), half, Val(paired))
         end
-        if refresh_inner && lane == a
-            store_inner_mask!(inner, idx, inner_mask)
-        end
-
-        atomic_add_columns!(fs_mat, fj, index_j)
-    end
-
-    # Part 2: Boundary column tiles
-    if j == n_blocks && i < n_blocks
-        @inbounds coords_i = coords[index_i]
-        @inbounds vel_i = velocities[index_i]
-        @inbounds atoms_i = atoms[index_i]
-
-        eligible_bitmask, special_bitmask = tile_exception_masks(tile_exceptions, i, j,
-                                                    lane, n_blocks, r, Val(N))
-
-        # The trip count is uniform across the segment
-        @inbounds for m in a:r
-            idx_j = j_0_tile + m
-            coords_j = coords[idx_j]
-            vel_j = velocities[idx_j]
-            atoms_j = atoms[idx_j]
-
-            dr = vector(coords_i, coords_j, boundary)
-            r2 = sum(abs2, dr)
-            excl = (eligible_bitmask >> (w - m)) | (eligible_bitmask << m)
-            spec = (special_bitmask >> (w - m)) | (special_bitmask << m)
-
-            condition = (excl & 0x1) == true && r2 <= r_cut2
-
-            if tile_any(condition, Val(W))
-                f = condition ? sum_pairwise_forces_gpu(
-                    inters_tuple, dr, atoms_i, atoms_j, Val(force_units),
-                    (spec & 0x1) == true, coords_i, coords_j, boundary, vel_i, vel_j, step_n
-                ) : zero_pairwise_force(dr, force_units)
-
-                fi = stripped_force(f, Val(D), T)
-                force_i += fi
-                # The force on atom j from the whole segment, added once
-                fj = tile_sum(fi, Val(W))
-                if lane == a
-                    atomic_add_columns!(fs_mat, fj, idx_j)
-                end
-
-                if needs_vir
-                    vir = add_pair_virial(vir, fi, dr)
-                end
+        # With `paired` the segments combine these at the end
+        if !paired
+            if refresh_inner && lane == a
+                store_inner_mask!(inner, idx, inner_mask)
             end
-        end
-    end
 
-    # Part 3: Diagonal tiles, and Part 4: the terminal corner tile
-    # Lane `lane` evaluates the pairs with the atoms `m > lane` of the tile, up to `r` for
-    #   the terminal corner tile. The loop runs the same 31 iterations on all lanes, so
-    #   that the force on atom `m` can be passed to lane `m` with a shuffle: at iteration
-    #   `t`, lane `m` receives it from lane `m - t`.
-    if i == j
-        n_tile = (i == n_blocks) ? r : w
-        in_tile = lane <= n_tile
-        if in_tile
-            @inbounds coords_i = coords[index_i]
-            @inbounds vel_i = velocities[index_i]
-            @inbounds atoms_i = atoms[index_i]
+            atomic_add_columns!(fs_mat, fj, index_j)
         else
-            # Placeholders for the lanes past the last atom, which evaluate no pair
-            @inbounds coords_i = coords[i_0_tile + a]
-            @inbounds vel_i = velocities[i_0_tile + a]
-            @inbounds atoms_i = atoms[i_0_tile + a]
+            fj_tile = fj
         end
+    end
 
-        eligible_bitmask, special_bitmask = tile_exception_masks(tile_exceptions, i, j,
-                                                    lane, n_blocks, r, Val(N))
-
-        fj = zero(SVector{D, T})
-        @inbounds for t in a:(w - a)
-            m = lane + t
-            fi = zero(SVector{D, T})
-            if in_tile && m <= n_tile
-                idx_j = j_0_tile + m
-                coords_j = coords[idx_j]
-                vel_j = velocities[idx_j]
-                atoms_j = atoms[idx_j]
-
-                dr = vector(coords_i, coords_j, boundary)
-                r2 = sum(abs2, dr)
-                excl = (eligible_bitmask >> (w - m)) | (eligible_bitmask << m)
-                spec = (special_bitmask >> (w - m)) | (special_bitmask << m)
-                condition = (excl & 0x1) == true && r2 <= r_cut2
-
-                f = condition ? sum_pairwise_forces_gpu(
-                    inters_tuple, dr, atoms_i, atoms_j, Val(force_units),
-                    (spec & 0x1) == true, coords_i, coords_j, boundary, vel_i, vel_j, step_n
-                ) : zero_pairwise_force(dr, force_units)
-
-                fi = stripped_force(f, Val(D), T)
-                force_i += fi
-
-                if needs_vir
-                    vir = add_pair_virial(vir, fi, dr)
-                end
-            end
-            # Lanes `lane <= t` have no lane `lane - t`, they get the value of another lane
-            #   which is not used
-            f_recv = tile_rotate(fi, t, lane, Val(W))
-            if lane > t
-                fj += f_recv
-            end
-        end
-
-        force_i -= fj
+    # Parts 2 to 4, see `@edge_tile_forces`, which are above with `paired`
+    if !paired
+        @edge_tile_forces
+    else
+        force_i += force_i_edge
+        vir += vir_edge
     end
 
     if needs_vir
@@ -2984,25 +3093,122 @@ function force_kernel!(
         end
     end
 
-    if index_i <= N
-        atomic_add_columns!(fs_mat, -force_i, index_i)
+    if !paired
+        if index_i <= N
+            atomic_add_columns!(fs_mat, -force_i, index_i)
+        end
+    else
+        # The first segment passes the forces on the j atoms to the second, which passes the
+        #   forces on the i atoms and its inner mask bits to the first. The first segment
+        #   then adds the forces on the i atoms, and the second those on the j atoms of a
+        #   full tile, with the same instructions so that the segments do not diverge.
+        l = KI.get_local_id(Int32).x
+        @inbounds sh_force[l] = (half == Int32(0) ? fj_tile : force_i)
+        if l == w + a
+            @inbounds sh_mask[1] = inner_mask
+        end
+        KI.barrier()
+        @inbounds f_other = sh_force[((l - a) ⊻ w) + a]
+        if refresh_inner && l == a
+            store_inner_mask!(inner, idx, inner_mask | @inbounds(sh_mask[1]))
+        end
+        first_half = (half == Int32(0))
+        index_f = (first_half ? index_i : index_j)
+        f_total = (first_half ? -(force_i + f_other) : fj_tile + f_other)
+        if (first_half ? index_i <= N : (j < n_blocks && i < j))
+            atomic_add_all_columns!(fs_mat, f_total, index_f)
+        end
     end
 
     return nothing
 end
 
-# The energy of the pairs of a full tile, see `tile_pair_forces`
+## Tiles of 64 work-items
+
+#=
+With sub-groups of 64 work-items, as the wavefronts of AMD CDNA and GCN GPUs, the force and
+energy kernels would process two tiles with each sub-group, one with each segment of 32
+lanes. The two tiles have different masks, so their loops over the pairs take different
+numbers of iterations, which the device runs with the lanes of the tile that has finished
+idle, and the loop and its branches are handled per lane rather than for the sub-group.
+With `paired`, the kernels instead process a tile with the 64 work-items of a work-group,
+two segments of 32 lanes that hold the same i atoms and take alternate iterations of the
+loop over the pairs, see `tile_pair_forces`. The tile, its mask and the loop are then the
+same for the whole work-group, so with sub-groups of 64 work-items they are uniform over
+the sub-group, and the loop takes half as many iterations. At the end of the force kernel
+each segment passes the forces that the other needs through local memory, so that the
+first segment adds the forces on the i atoms and the second those on the j atoms, with one
+atomic add per atom. The tiles of the last column and the diagonal tiles, which are few,
+are processed by the first segment as without `paired`.
+The segments of a tile are one sub-group of 64 work-items, or two sub-groups of 32
+work-items, so they exchange data through local memory with work-group barriers, which all
+the work-items reach since the conditions of the returns are the same for the whole tile.
+Without `paired` the kernels are as for sub-groups of 32 work-items.
+=#
+
+# Whether the force and energy kernels process a tile with 64 work-items on `backend` with
+#   sub-groups of width `W`, see above, which needs sub-groups that can take different
+#   branches as the segments do for the tiles that are not full
+@inline function tile_paired(backend, ::Val{W}) where W
+    return W == 2 * TILE_WIDTH && KI.supports_independent_subgroups(backend)
+end
+
+# The tiles per work-group of the force and energy kernels for a requested `block_y`, see
+#   `tiles_per_group`, which is one with tiles of 64 work-items
+@inline function kernel_tiles_per_group(backend, block_y::Integer, paired::Bool)
+    return paired ? 1 : tiles_per_group(backend, block_y)
+end
+
+# The work-items of the force and energy kernels per tile
+@inline kernel_tile_items(::Val{paired}) where {paired} = (paired ? 2 : 1) * TILE_WIDTH
+
+#=
+The barrier after the j atoms of a tile are staged in local memory: of the segment that
+processes the tile, or with `paired` of the work-group, whose segments can be different
+sub-groups.
+=#
+@inline tile_stage_barrier(::Val{W}, ::Val{false}) where {W} = tile_barrier(Val(W))
+@inline tile_stage_barrier(::Val{W}, ::Val{true}) where {W} = KI.barrier()
+
+#=
+Whether an iteration of the loop over the pairs of a full tile evaluates the pairs, see
+`tile_evaluates_pairs`. With `paired` this is whether the pair of any work-item of the
+sub-group is evaluated: with sub-groups of 64 work-items that covers both segments of the
+tile, so that the branch is uniform over the sub-group, and with sub-groups of 32
+work-items it covers one segment.
+=#
+@inline tile_evaluates_pairs(condition, ::Val{W}, ::Val{false}) where {W} =
+    tile_evaluates_pairs(condition, Val(W))
+@inline tile_evaluates_pairs(condition, ::Val{W}, ::Val{true}) where {W} =
+    KI.sub_group_any(condition)
+
+# Add the components of `v` to column `idx` of `fs_mat` with atomics, as
+#   `atomic_add_columns!` does but without skipping the components that are zero, which
+#   costs a branch per component
+@inline function atomic_add_all_columns!(fs_mat, v::SVector{D, T}, idx) where {D, T}
+    ntuple(Val(D)) do k
+        @inbounds Atomix.@atomic :monotonic fs_mat[k, idx] += v[k]
+        nothing
+    end
+    return nothing
+end
+
+# The energy of the pairs of a full tile, see `tile_pair_forces`, including `paired`
 @inline function tile_pair_energy(sum_E, sh_stage, sh_vel, diag_mask, eligible_bitmask,
                         special_bitmask, ::Val{has_exceptions}, lane, segment, coords_i,
                         atoms_i, vel_i, ::Type{A}, shuf_syms, ::Val{uses_vel}, inters_tuple,
-                        boundary, step_n, ::Val{r_cut2}, ::Val{energy_units},
-                        ::Val{W}) where {has_exceptions, A, uses_vel, r_cut2, energy_units, W}
+                        boundary, step_n, ::Val{r_cut2}, ::Val{energy_units}, ::Val{W},
+                        half, ::Val{paired}) where {has_exceptions, A, uses_vel, r_cut2,
+                                                    energy_units, W, paired}
     a = Int32(1)
     w = Int32(TILE_WIDTH)
     active = diag_mask
     @inbounds while active != UInt32(0)
         m = Int32(trailing_zeros(active))
         active &= active - UInt32(1)
+        if paired
+            m, valid, active = paired_iteration(m, active, half)
+        end
         slot = ((lane - a + m) & Int32(31)) + a
         js = sh_stage[slot, segment]
         coords_j = js.coords
@@ -3020,8 +3226,11 @@ end
             condition = r2 <= r_cut2
             special = false
         end
+        if paired
+            condition &= valid
+        end
 
-        if tile_any(condition, Val(W))
+        if (paired ? KI.sub_group_any(condition) : tile_any(condition, Val(W)))
             pe = condition ? sum_pairwise_potentials_gpu(
                 inters_tuple, dr, atoms_i, atoms_j, Val(energy_units), special,
                 coords_i, coords_j, boundary, vel_i, vel_j, step_n,
@@ -3036,9 +3245,9 @@ end
 #=
     energy_kernel!(energy_nounits, coords, velocities, atoms, N, r_cut2, energy_units,
                    inters_tuple, boundary, step_n, tile_exceptions, T, TH, D, block_y, W,
-                   uses_vel, interacting_tiles_i, interacting_tiles_j, interacting_tiles_type,
-                   interacting_tiles_diag, num_interacting_tiles, interacting_tiles_overflow,
-                   inner)
+                   paired, uses_vel, interacting_tiles_i, interacting_tiles_j,
+                   interacting_tiles_type, interacting_tiles_diag, num_interacting_tiles,
+                   interacting_tiles_overflow, inner)
 
 Compute pairwise potential energies for the compact list of interacting 32x32
 tiles produced by `find_interacting_blocks_kernel!`.
@@ -3070,11 +3279,12 @@ function energy_kernel!(
     ::Val{D},
     ::Val{block_y},
     ::Val{W},
+    ::Val{paired},
     ::Val{uses_vel},
     interacting_tiles_i, interacting_tiles_j, interacting_tiles_type,
     interacting_tiles_diag, num_interacting_tiles,
     interacting_tiles_overflow, inner) where {N, r_cut2, A, energy_units, T, TH, D, block_y,
-                                              W, uses_vel}
+                                              W, paired, uses_vel}
 
     a = Int32(1)
     w = Int32(TILE_WIDTH)
@@ -3091,6 +3301,12 @@ function energy_kernel!(
 
     lane = tile_lane(Val(W))
     segment = group_tile(Val(W))
+    # With `paired` both segments of the work-group process its tile, see `force_kernel!`
+    half = Int32(0)
+    if paired
+        half = segment - a
+        segment = a
+    end
     idx = (KI.get_group_id(Int32).x - a) * Int32(block_y) + segment
 
     # Local memory for staging this tile's j-atom data, mirroring force_kernel!'s Part 1
@@ -3145,27 +3361,30 @@ function energy_kernel!(
         @inbounds coords_i = coords[index_i]
         @inbounds vel_i = velocities[index_i]
         @inbounds atoms_i = atoms[index_i]
-        @inbounds sh_stage[lane, segment] = JStage(coords[index_j],
-                                    atom_shuffle_payload(atoms[index_j], shuf_syms))
-        if uses_vel
-            @inbounds sh_vel[lane, segment] = velocities[index_j]
+        if half == Int32(0)
+            @inbounds sh_stage[lane, segment] = JStage(coords[index_j],
+                                        atom_shuffle_payload(atoms[index_j], shuf_syms))
+            if uses_vel
+                @inbounds sh_vel[lane, segment] = velocities[index_j]
+            end
         end
-        tile_barrier(Val(W))
+        tile_stage_barrier(Val(W), Val(paired))
 
         if type == UInt8(0) # CLEAN
             sum_E = tile_pair_energy(sum_E, sh_stage, sh_vel, diag_mask, typemax(UInt32),
                         zero(UInt32), Val(false), lane, segment, coords_i, atoms_i, vel_i, A,
                         shuf_syms, Val(uses_vel), inters_tuple, boundary, step_n,
-                        Val(r_cut2), Val(energy_units), Val(W))
+                        Val(r_cut2), Val(energy_units), Val(W), half, Val(paired))
         else # EXCLUDED
             eligible_bitmask, special_bitmask = tile_exception_masks(tile_exceptions, i, j,
                                                         lane, n_blocks, r, Val(N))
             sum_E = tile_pair_energy(sum_E, sh_stage, sh_vel, diag_mask, eligible_bitmask,
                         special_bitmask, Val(true), lane, segment, coords_i, atoms_i, vel_i,
                         A, shuf_syms, Val(uses_vel), inters_tuple, boundary, step_n,
-                        Val(r_cut2), Val(energy_units), Val(W))
+                        Val(r_cut2), Val(energy_units), Val(W), half, Val(paired))
         end
-    elseif j == n_blocks && i < n_blocks
+    elseif j == n_blocks && i < n_blocks && half == Int32(0)
+        # By the first segment with `paired`, as are the diagonal tiles
         @inbounds coords_i = coords[index_i]
         @inbounds vel_i = velocities[index_i]
         @inbounds atoms_i = atoms[index_i]
@@ -3189,7 +3408,7 @@ function energy_kernel!(
             ) : SVector(zero_pairwise_energy(dr, energy_units))
             sum_E += convert(typeof(sum_E), ustrip(pe[1]))
         end
-    elseif i == j
+    elseif i == j && half == Int32(0)
         # Diagonal tiles and the terminal corner tile, see force_kernel!
         # No lane passes values to another lane here, so the lanes loop separately
         n_tile = (i == n_blocks) ? r : w
