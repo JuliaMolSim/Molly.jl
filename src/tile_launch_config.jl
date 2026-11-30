@@ -265,6 +265,9 @@ time.
 function autotune_force_block_y!(buffers, sys::System{D, <:Any, T, TH}, pairwise_inters,
                                  N::Int, force_maxregs_override) where {D, T, TH}
     backend = get_backend(sys.coords)
+    # The force kernel for 64-wide sub-groups has one tile per work-group whatever the
+    #   `block_y`, see "Tiles of 64 work-items" in gpu_tiles.jl
+    tile_paired(backend, tile_sub_group_width(backend)) && return 1
     uses_vel = any_uses_velocity(pairwise_inters)
     candidates = autotune_block_y_candidates(AUTOTUNE_FORCE_BLOCK_Y_CANDIDATES,
         by -> force_kernel_localmem(buffers, Val(D), T, uses_vel, by, pairwise_inters),
@@ -300,6 +303,9 @@ configuration that achieves the minimum execution time.
 function autotune_energy_block_y!(buffers, sys::System{D, <:Any, T, TH}, pairwise_inters,
                                   N::Int) where {D, T, TH}
     backend = get_backend(sys.coords)
+    # The energy kernel for 64-wide sub-groups has one tile per work-group whatever the
+    #   `block_y`, see "Tiles of 64 work-items" in gpu_tiles.jl
+    tile_paired(backend, tile_sub_group_width(backend)) && return 1
     uses_vel = any_uses_velocity(pairwise_inters)
     candidates = autotune_block_y_candidates(AUTOTUNE_ENERGY_BLOCK_Y_CANDIDATES,
         by -> energy_kernel_localmem(buffers, uses_vel, by, pairwise_inters),
