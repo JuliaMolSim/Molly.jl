@@ -408,7 +408,7 @@ end
 pre_coupling_ref() = Ref{Any}(nothing)
 constraint_scratch_ref() = Ref{Any}(nothing)
 
-struct BuffersCPU{F, A, V, VN, VC, KT, PT, FM}
+struct BuffersCPU{F, A, V, VN, VC, KT, PT, VG}
     fs_nounits::F
     fs_chunks::A
     virial::V
@@ -426,12 +426,12 @@ struct BuffersCPU{F, A, V, VN, VC, KT, PT, FM}
     constraint_velocities_buffer::Base.RefValue{Any}
     constraint_preview_coords_buffer::Base.RefValue{Any}
     constraint_preview_velocities_buffer::Base.RefValue{Any}
-    fs_mat::FM
+    virtual_site_groups::VG
     validity::BufferValidity
 end
 
 function BuffersCPU(fs_nounits, fs_chunks, virial, vir_nounits, vir_chunks,
-                    kin_tensor, pres_tensor, fs_mat)
+                    kin_tensor, pres_tensor, virtual_site_groups)
     constraint_virial = zero(virial)
     constraint_virial_nounits = zero(vir_nounits)
     constraint_virial_chunks = similar(vir_chunks)
@@ -444,24 +444,23 @@ function BuffersCPU(fs_nounits, fs_chunks, virial, vir_nounits, vir_chunks,
                       pre_coupling_ref(), pre_coupling_ref(), pre_coupling_ref(),
                       constraint_scratch_ref(), constraint_scratch_ref(),
                       constraint_scratch_ref(), constraint_scratch_ref(),
-                      fs_mat, BufferValidity())
+                      virtual_site_groups, BufferValidity())
 end
 
 function BuffersCPU(fs_nounits, fs_chunks, virial, vir_nounits, vir_chunks,
                     constraint_virial, constraint_virial_nounits,
-                    constraint_virial_chunks, kin_tensor, pres_tensor, fs_mat)
+                    constraint_virial_chunks, kin_tensor, pres_tensor,
+                    virtual_site_groups)
     return BuffersCPU(fs_nounits, fs_chunks, virial, vir_nounits, vir_chunks,
                       constraint_virial, constraint_virial_nounits,
                       constraint_virial_chunks, kin_tensor, pres_tensor,
                       pre_coupling_ref(), pre_coupling_ref(), pre_coupling_ref(),
                       constraint_scratch_ref(), constraint_scratch_ref(),
                       constraint_scratch_ref(), constraint_scratch_ref(),
-                      fs_mat, BufferValidity())
+                      virtual_site_groups, BufferValidity())
 end
 
 function init_buffers!(sys::System{D, <:Any, <:Any, TH}, n_threads) where {D, TH}
-    # Allows propagation of uncertainties to tensors
-    TU = typeof(ustrip(oneunit(eltype(eltype(sys.coords)))))
     fs_nounits    = ustrip_vec.(zero(sys.coords))
     vir           = zeros(TH, D, D) .* sys.energy_units
     vir_nounits   = ustrip_vec.(zero(vir))
@@ -474,10 +473,9 @@ function init_buffers!(sys::System{D, <:Any, <:Any, TH}, n_threads) where {D, TH
     fs_chunks         = [zero(fs_nounits)  for _ in 1:n_copies]
     vir_chunks        = [zero(vir_nounits) for _ in 1:n_copies]
     constr_vir_chunks = [zero(vir_nounits) for _ in 1:n_copies]
-    # fs_mat is only used for virtual sites to do atomic addition
-    # Use an empty matrix if no virtual sites to keep this function type stable
-    n_fs_mat_cols = (length(sys.virtual_sites) > 0 ? length(sys) : 0)
-    fs_mat = zeros(TU, D, n_fs_mat_cols)
+    # The groups of virtual sites whose forces can be distributed in parallel, or nothing
+    #   for systems without a typed array of virtual sites
+    vs_groups = virtual_site_groups(sys.virtual_sites, length(sys))
     return BuffersCPU(
         fs_nounits, fs_chunks,
         vir, vir_nounits, vir_chunks,
@@ -487,14 +485,14 @@ function init_buffers!(sys::System{D, <:Any, <:Any, TH}, n_threads) where {D, TH
         pre_coupling_ref(), pre_coupling_ref(), pre_coupling_ref(),
         constraint_scratch_ref(), constraint_scratch_ref(), constraint_scratch_ref(),
         constraint_scratch_ref(),
-        fs_mat,
+        vs_groups,
         BufferValidity(),
     )
 end
 
 upper_tile_count(n_blocks::Integer) = (Int64(n_blocks) * (Int64(n_blocks) + 1)) ÷ 2
 
-# Number of nodes above the blocks in the tree of block bounding boxes used by the CUDA
+# Number of nodes above the blocks in the tree of block bounding boxes used by the tiled
 #   tile search, where level k has cld(n_blocks, 2^k) nodes and the top level one node
 function block_tree_n_nodes(n_blocks::Integer)
     n_nodes, n = 0, n_blocks
@@ -532,8 +530,8 @@ energy calculations.
 - `box_mins`, `box_maxs`: Bounding boxes for each 32-atom block.
 - `tree_mins`, `tree_maxs`: Bounding boxes of runs of consecutive blocks, the internal
   nodes of the tree searched for interacting tiles in large systems.
-- `morton_seq`, `morton_seq_buffer_1`, `morton_seq_buffer_2`, `morton_seq_inv`:
-  Morton-order indices and temporary buffers for reordering atoms on the GPU.
+- `morton_seq`, `morton_seq_buffer_1`, `morton_seq_inv`: Morton-order indices, the Morton
+  codes and the inverse order for reordering atoms on the GPU.
 - `excluded_pos`, `special_pos`: Morton position of the partner atom of each entry
   of the sparse excluded and special lists of a [`GPUNeighborFinder`](@ref).
 - `block_exc_min`, `block_exc_max`: for each 32-atom block, the lowest and highest
@@ -566,12 +564,14 @@ energy calculations.
   was built from, or `nothing` before the list is built or when it is rebuilt every
   time. Used by a [`GPUNeighborFinder`](@ref) with `auto_update` to decide when to
   refresh the list.
+- `tile_scratch`: scratch memory of the tiled kernels that is reused between calls, such
+  as the workspace of the sort of the Morton codes, see `TileScratch`.
 
 Every buffer takes memory proportional to the number of atoms or the number of
 exceptions, apart from the interacting-tile vectors which are sized from the number
 of atom blocks.
 The Morton order, block, tile, exception and reordered buffers are only used by the
-CUDA tiled kernels of [`GPUNeighborFinder`](@ref), so they are empty for other neighbor
+tiled kernels of [`GPUNeighborFinder`](@ref), so they are empty for other neighbor
 finders.
 =#
 mutable struct BuffersGPU{F, P, V, VN, VS, KT, PT, C, M, IT, ITT, ITD, NIT, OIT, CR, VR,
@@ -593,6 +593,7 @@ mutable struct BuffersGPU{F, P, V, VN, VS, KT, PT, C, M, IT, ITT, ITD, NIT, OIT,
     constraint_velocities_buffer::Base.RefValue{Any}
     constraint_preview_coords_buffer::Base.RefValue{Any}
     constraint_preview_velocities_buffer::Base.RefValue{Any}
+    unwrapped_coords::Base.RefValue{Any} 
     validity::BufferValidity
     box_mins::C
     box_maxs::C
@@ -600,7 +601,6 @@ mutable struct BuffersGPU{F, P, V, VN, VS, KT, PT, C, M, IT, ITT, ITD, NIT, OIT,
     tree_maxs::C
     morton_seq::M
     morton_seq_buffer_1::M
-    morton_seq_buffer_2::M
     morton_seq_inv::M
     excluded_pos::M
     special_pos::M
@@ -624,11 +624,12 @@ mutable struct BuffersGPU{F, P, V, VN, VS, KT, PT, C, M, IT, ITT, ITD, NIT, OIT,
     num_pairs::Int
     num_tile_candidates::Int
     neighbor_reference::Base.RefValue{Any}
+    tile_scratch::Base.RefValue{Any}
 end
 
 function BuffersGPU(fs_mat, pe_vec_nounits, virial, virial_nounits, kin_tensor, pres_tensor,
                     box_mins, box_maxs, tree_mins, tree_maxs, morton_seq, morton_seq_buffer_1,
-                    morton_seq_buffer_2, morton_seq_inv, excluded_pos, special_pos,
+                    morton_seq_inv, excluded_pos, special_pos,
                     block_exc_min, block_exc_max,
                     interacting_tiles_i, interacting_tiles_j, interacting_tiles_type,
                     interacting_tiles_diag, num_interacting_tiles,
@@ -646,8 +647,9 @@ function BuffersGPU(fs_mat, pe_vec_nounits, virial, virial_nounits, kin_tensor, 
                       pre_coupling_ref(), pre_coupling_ref(), pre_coupling_ref(),
                       constraint_scratch_ref(), constraint_scratch_ref(),
                       constraint_scratch_ref(), constraint_scratch_ref(),
+                      Ref{Any}(nothing),
                       BufferValidity(), box_mins, box_maxs, tree_mins, tree_maxs, morton_seq,
-                      morton_seq_buffer_1, morton_seq_buffer_2, morton_seq_inv,
+                      morton_seq_buffer_1, morton_seq_inv,
                       excluded_pos, special_pos, block_exc_min, block_exc_max,
                       interacting_tiles_i,
                       interacting_tiles_j, interacting_tiles_type, interacting_tiles_diag,
@@ -655,7 +657,8 @@ function BuffersGPU(fs_mat, pe_vec_nounits, virial, virial_nounits, kin_tensor, 
                       interacting_tiles_overflow, coords_reordered, velocities_reordered,
                       atoms_reordered, fs_mat_reordered, Base.RefValue{Any}(nothing),
                       step_n_preprocessed, sparse_pair_generation, UInt64(0), UInt64(0),
-                      num_pairs, num_pairs, Base.RefValue{Any}(nothing))
+                      num_pairs, num_pairs, Base.RefValue{Any}(nothing),
+                      Base.RefValue{Any}(nothing))
 end
 
 function clear_constraint_virial!(buffers::BuffersCPU, step_n::Integer)
@@ -738,6 +741,13 @@ is reset if it is a [`GPUNeighborFinder`](@ref).
 =#
 function init_buffers!(sys::System{D, <:AbstractGPUArray, T, TH}, n_threads,
                        for_pe::Bool=false) where {D, T, TH}
+    return init_buffers_gpu(sys, n_threads, for_pe)
+end
+
+# Not restricted to GPU arrays, so that the GPU code path can be tested with `Array`s on
+#   the CPU backend of KernelAbstractions
+function init_buffers_gpu(sys::System{D, <:Any, T, TH}, n_threads,
+                          for_pe::Bool=false) where {D, T, TH}
     N = length(sys)
     C = eltype(eltype(sys.coords))
     tiled = sys.neighbor_finder isa GPUNeighborFinder
@@ -745,6 +755,9 @@ function init_buffers!(sys::System{D, <:AbstractGPUArray, T, TH}, n_threads,
     n_blocks = cld(N_tiled, 32)
     n_upper_tiles = upper_tile_count(n_blocks)
     backend = get_backend(sys.coords)
+    # The tiled kernels can not run on every backend, which is checked once here rather
+    #   than at every launch
+    tiled && check_tiled_backend(backend, T)
 
     fs_mat       = KernelAbstractions.zeros(backend, T, D, N)
     fs_mat_reordered = KernelAbstractions.zeros(backend, T, D, N_tiled)
@@ -764,7 +777,6 @@ function init_buffers!(sys::System{D, <:AbstractGPUArray, T, TH}, n_threads,
     tree_maxs = KernelAbstractions.zeros(backend, C, n_tree_nodes, D)
     morton_seq = KernelAbstractions.zeros(backend, Int32, N_tiled)
     morton_seq_buffer_1 = KernelAbstractions.zeros(backend, Int32, N_tiled)
-    morton_seq_buffer_2 = KernelAbstractions.zeros(backend, Int32, N_tiled)
     morton_seq_inv = KernelAbstractions.zeros(backend, Int32, N_tiled)
     # Sized from the sparse exception lists, which only GPUNeighborFinder reads here
     if tiled
@@ -778,7 +790,7 @@ function init_buffers!(sys::System{D, <:AbstractGPUArray, T, TH}, n_threads,
     block_exc_min = KernelAbstractions.zeros(backend, Int32, n_blocks)
     block_exc_max = KernelAbstractions.zeros(backend, Int32, n_blocks)
 
-    # Enough for typical systems, the CUDA tile search grows these vectors if needed
+    # Enough for typical systems, the tile search grows these vectors if needed
     max_interacting_blocks = min(n_upper_tiles, 192 * n_blocks)
     interacting_tiles_i = KernelAbstractions.zeros(backend, Int32, max_interacting_blocks)
     interacting_tiles_j = KernelAbstractions.zeros(backend, Int32, max_interacting_blocks)
@@ -800,8 +812,9 @@ function init_buffers!(sys::System{D, <:AbstractGPUArray, T, TH}, n_threads,
                       pre_coupling_ref(),
                       pre_coupling_ref(), constraint_scratch_ref(), constraint_scratch_ref(),
                       constraint_scratch_ref(), constraint_scratch_ref(),
+                      Ref{Any}(nothing),
                       BufferValidity(), box_mins, box_maxs, tree_mins, tree_maxs, morton_seq,
-                      morton_seq_buffer_1, morton_seq_buffer_2, morton_seq_inv,
+                      morton_seq_buffer_1, morton_seq_inv,
                       excluded_pos, special_pos, block_exc_min, block_exc_max,
                       interacting_tiles_i,
                       interacting_tiles_j, interacting_tiles_type, interacting_tiles_diag,
@@ -809,7 +822,7 @@ function init_buffers!(sys::System{D, <:AbstractGPUArray, T, TH}, n_threads,
                       interacting_tiles_overflow, coords_reordered, velocities_reordered,
                       atoms_reordered, fs_mat_reordered, Base.RefValue{Any}(nothing),
                       -1, UInt64(0), UInt64(0), UInt64(0), 0, 0,
-                      Base.RefValue{Any}(nothing))
+                      Base.RefValue{Any}(nothing), Base.RefValue{Any}(nothing))
 end
 
 """
@@ -1187,6 +1200,7 @@ end
                                              boundary, force_units, neighbors, pairwise_inters_nl,
                                              step_n, block_start, block_stop, sqdist_cutoff,
                                              ::Val{needs_vir}, ::Val{use_vel}) where {needs_vir, use_vel}
+    vir_block = virial_accumulator(vir_chunk, coords)
     @inbounds for ni in block_start:block_stop
         i, j, special = neighbors[ni]
         coord_i = coords[i]
@@ -1205,10 +1219,20 @@ end
 
         if needs_vir
             v = dr * transpose(f)
-            vir_chunk .+= ustrip.(v)
+            vir_block += ustrip.(v)
         end
     end
+    if needs_vir
+        vir_chunk .+= vir_block
+    end
     return nothing
+end
+
+virial_accumulator(::Nothing, coords) = nothing
+
+function virial_accumulator(vir_chunk::AbstractMatrix{TV},
+                            coords::AbstractVector{SVector{D, C}}) where {TV, D, C}
+    return zero(SMatrix{D, D, TV})
 end
 
 # Unclear virial contribution in periodic space as only one coordinate is available
@@ -1443,11 +1467,15 @@ function forces!(fs,
         fill!(buffers.virial, zero(eltype(buffers.virial)))
     end
 
+    # One unwrap shared by all biases
+    unwrapped_coords = buffers.unwrapped_coords
+    unwrapped_coords[] = nothing
     for inter in values(general_inters)
         if evaluate_before_pairwise(inter)
             AtomsCalculators.forces!(fs, sys, inter; neighbors=neighbors, step_n=step_n,
                                      n_threads=n_threads, buffers=buffers, needs_vir=needs_vir,
-                                     visit_state=visit_state, strictness=strictness)
+                                     visit_state=visit_state, strictness=strictness,
+                                     unwrapped_coords=unwrapped_coords)
         end
     end
 
@@ -1459,7 +1487,7 @@ function forces!(fs,
                 AtomsCalculators.forces!(fs, sys, inter; neighbors=neighbors,
                                 step_n=step_n, n_threads=n_threads, buffers=buffers,
                                 needs_vir=needs_vir, visit_state=visit_state,
-                                strictness=strictness)
+                                strictness=strictness, unwrapped_coords=unwrapped_coords)
             end
         end
     end
@@ -1476,6 +1504,7 @@ function forces!(fs,
                     specific_inter_lists, n_threads, Val(has_early_interactions))
         general_forces!(false)
     end
+    unwrapped_coords[] = nothing # Release the unwrapped coordinates
     distribute_forces!(fs, sys, buffers; n_threads=n_threads)
 
     if needs_vir
@@ -1596,8 +1625,9 @@ function gpu_forces_concurrent!(fs,
     # Giving the specific and general interactions a queue each was slower, as the pairwise
     #   force kernel then shares the device with more work at once
     side = side_work_start(get_backend(sys.coords))
+    # The unwrap plan may have been last used on the main stream, e.g. by the barostat
     shared = (sys.coords, sys.velocities, sys.atoms, buffers.fs_mat, buffers.virial_slots,
-              fs)
+              fs, unwrap_plan_arrays(sys.topology)...)
     with_pairwise_partition(values(pairwise_inters)) do pis_nonl, pis_nl
         # The kernels using the neighbor list are launched first as they take the longest
         if length(pis_nl) > 0

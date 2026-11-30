@@ -498,7 +498,7 @@ Each residue is matched to a residue template of the force field, and a
 - `units::Bool=true`: whether to use Unitful quantities. Should match the
     corresponding argument used for the force field argument.
 - `array_type=Array`: the array type for the simulation, for example
-    use `CuArray` or `ROCArray` for GPU support.
+    use `CuArray`, `ROCArray`, `oneArray` or `MtlArray` for GPU support.
 - `float_type`: the floating point type of the system, defaults to `Float64` on CPU
     and `Float32` on GPU.
 - `float_type_high`: the floating point type used for accumulation where
@@ -519,8 +519,10 @@ Each residue is matched to a residue template of the force field, and a
 - `rigid_water=false`: whether to constrain the bonds and angle in water
     molecules. Applied on top of `constraints`, so `constraints=:hangles` and
     `rigid_water=false` gives rigid water.
-- `constraint_algorithm=SetupLINCS()`: Constraint algorithm to use for enforcing the
-    constraints. Can be an instance of [`SetupLINCS`](@ref) or [`SetupSHAKE_RATTLE`](@ref).
+- `constraint_algorithm=SetupSETTLE()`: Constraint algorithm to use for enforcing the
+    constraints. Can be an instance of [`SetupSETTLE`](@ref), [`SetupLINCS`](@ref) or
+    [`SetupSHAKE_RATTLE`](@ref). The default uses SETTLE for rigid water, as GROMACS and
+    OpenMM do, and LINCS for the other constraints.
 - `nonbonded_method=SetupCoulombReactionField()`: method for long range interaction summation,
     can be an instance of [`SetupCoulombReactionField`](@ref) (reaction field method),
     [`SetupPME`](@ref) (particle mesh Ewald summation), [`SetupEwald`](@ref)
@@ -543,9 +545,10 @@ Each residue is matched to a residue template of the force field, and a
     simulation box.
 - `neighbor_finder_type=nothing`: which type of neighbor finder to use. The default
     `nothing` chooses [`CellListMapNeighborFinder`](@ref) on CPU,
-    [`GPUNeighborFinder`](@ref) on CUDA compatible GPUs and
-    [`GPUCellListNeighborFinder`](@ref) on non-CUDA compatible GPUs, falling back to
-    [`DistanceNeighborFinder`](@ref) there when the box is too small for a cell list.
+    [`GPUNeighborFinder`](@ref) on GPUs that support its tiled kernels, see
+    [`GPUNeighborFinder`](@ref), and [`GPUCellListNeighborFinder`](@ref) on other GPUs,
+    falling back to [`DistanceNeighborFinder`](@ref) there when the box is too small for
+    a cell list.
     `Nothing`, the type of `nothing`, gives a system with no neighbor finder.
 - `neighbor_finder_auto_update=true`: whether the neighbor finder rebuilds the
     neighbor list only when the atoms have moved far enough since the last rebuild
@@ -555,10 +558,13 @@ Each residue is matched to a residue template of the force field, and a
     number of steps between neighbor finder updates. Can be tuned along with
     `dist_buffer` to ensure that particles do not cross the buffer distance during
     the update interval.
-- `launch_config=CUDALaunchConfig()`: stored CUDA launch overrides for this
-    system. Ignored on CPU and non-CUDA GPU backends.
-- `autotune_launch=true`: whether to autotune CUDA launch parameters at the end
-    of setup. This is a no-op on CPU and non-CUDA GPU backends.
+- `launch_config=Molly.TileLaunchConfig()`: stored launch overrides of the tiled
+    kernels of [`GPUNeighborFinder`](@ref) for this system. Ignored by systems that do
+    not use them.
+- `autotune_launch=true`: whether to autotune the launch parameters of the tiled
+    kernels of [`GPUNeighborFinder`](@ref) at the end of setup, see
+    [`optimize_tile_launch_config!`](@ref). This is a no-op for systems that do not use
+    them.
 - `data=nothing`: arbitrary data associated with the system.
 - `implicit_solvent=nothing`: the implicit solvent model to use, can be `nothing`
     or an instance of [`SetupImplicitSolventOBC`](@ref) or
@@ -593,7 +599,7 @@ function System(coord_file::AbstractString,
                 dist_buffer=nothing,
                 constraints=:none,
                 rigid_water::Bool=false,
-                constraint_algorithm=SetupLINCS(),
+                constraint_algorithm=SetupSETTLE(),
                 nonbonded_method=SetupCoulombReactionField(),
                 lj_cutoff=nothing,
                 dispersion_correction=nothing,
@@ -602,7 +608,7 @@ function System(coord_file::AbstractString,
                 neighbor_finder_type=nothing,
                 neighbor_finder_auto_update::Bool=true,
                 neighbor_finder_n_steps::Integer=10,
-                launch_config=CUDALaunchConfig(),
+                launch_config=TileLaunchConfig(),
                 autotune_launch::Bool=true,
                 data=nothing,
                 implicit_solvent=nothing,
@@ -1347,13 +1353,16 @@ function check_constraint_topology(dist_constraints, angle_constraints, constrai
         end
         push!(angle_atoms, a)
     end
-    if constraint_algorithm isa SetupSHAKE_RATTLE
+    # With SETTLE the distance constraints are given to its inner algorithm
+    other_algorithm = (constraint_algorithm isa SetupSETTLE ?
+                       constraint_algorithm.constraint_algorithm : constraint_algorithm)
+    if other_algorithm isa SetupSHAKE_RATTLE
         for dc in dist_constraints
             if n_dist[dc.i] > 1 && n_dist[dc.j] > 1
                 throw(ArgumentError("constraints=:$constraints_type gives a chain of " *
                     "constraints through atoms $(dc.i) and $(dc.j), but SHAKE_RATTLE only " *
                     "supports clusters of constraints around a central atom, such as with " *
-                    "constraints=:hbonds, so use constraint_algorithm=SetupLINCS() instead"))
+                    "constraints=:hbonds, so use constraint_algorithm=SetupSETTLE() instead"))
             end
         end
     end
@@ -1412,18 +1421,21 @@ function exchange_constraints(T, bonds_all, angles_all, bonds_ub_flags, atoms_da
     if length(dist_constraints) > 0 || length(angle_constraints) > 0
         check_constraint_topology(dist_constraints, angle_constraints, constraints_type,
                                   rigid_water, constraint_algorithm)
-        algo = build_constraint_algorithm(T, dist_constraints, angle_constraints, atoms_data,
-                                          units, strictness, masses, constraint_algorithm)
-        constraints = (algo,)
+        constraints = build_constraint_algorithms(T, dist_constraints, angle_constraints,
+                                                  atoms_data, units, strictness, masses,
+                                                  constraint_algorithm)
     else
         constraints = ()
     end
     return constraints, bonds, angles
 end
 
-function hydrogen_mass_repartition(atoms, atoms_data, bond_is, bond_js,
+function hydrogen_mass_repartition(atoms, atoms_data, bond_is, bond_js, virtual_sites,
                                    hydrogen_mass, units, T)
     atoms_cpu = from_device(atoms)
+    # Virtual sites have no element and zero mass, so is_heavy_atom does not count them as heavy,
+    #   but they are not hydrogens and keep their zero mass
+    vs_inds = Set(vs.atom_ind for vs in from_device(virtual_sites))
     modified_masses = mass.(atoms_cpu)
     if units
         if dimension(hydrogen_mass) == NoDims
@@ -1440,7 +1452,7 @@ function hydrogen_mass_repartition(atoms, atoms_data, bond_is, bond_js,
     end
 
     for i in eachindex(atoms_cpu)
-        if !is_heavy_atom(atoms_cpu[i], atoms_data[i])
+        if !(i in vs_inds) && !is_heavy_atom(atoms_cpu[i], atoms_data[i])
             mass_change = new_h_mass - modified_masses[i]
             modified_masses[i] = new_h_mass
 
@@ -1514,7 +1526,7 @@ function System(T, TH, AT, atoms, coords, boundary, velocities, atoms_data, virt
 
     if hydrogen_mass != false # false, number or unitful mass
         atoms = hydrogen_mass_repartition(atoms, atoms_data, bonds_all.is, bonds_all.js,
-                                          hydrogen_mass, units, T)
+                                          virtual_sites, hydrogen_mass, units, T)
     end
 
     masses = mass.(from_device(atoms))
@@ -1844,7 +1856,7 @@ function System(T, TH, AT, atoms, coords, boundary, velocities, atoms_data, virt
 
     # Virtual sites are in the structure file but not necessarily in the correct place
     place_virtual_sites!(sys; n_threads=n_threads)
-    maybe_optimize_cuda_launch_config!(sys; enabled=autotune_launch)
+    maybe_optimize_tile_launch_config!(sys; enabled=autotune_launch)
     return sys
 end
 

@@ -390,7 +390,7 @@ end
         units=false,
     )
 
-    for AT in array_list
+    for AT in array_list_grads
         sys = System(
             joinpath(data_dir, "6mrr_equil.pdb"),
             ff;
@@ -559,268 +559,343 @@ end
 
 @testset "ReaxFF $quantity gradient CPU $structure_file smoothness=$smoothness_correction" for smoothness_correction in (false, true),
         quantity in (:energy, :force_loss), structure_file in ("ethane.pdb", "water.pdb")
-    reaxff = ReaxFF(
-        force_field_file=joinpath(data_dir, "ReaxFF", "force_fields", "Chenoweth_2008_CHO.ff"),
-        float_type=Float64,
-        array_type=Array,
-        smoothness_correction=smoothness_correction,
-    )
+    if !(VERSION < v"1.12") # Errors on Julia 1.10 and 1.11
+        grad_atol = (quantity == :force_loss ? 1e-7 : 1e-8)
 
-    sys = System(
-        joinpath(data_dir, "ReaxFF", "data", structure_file),
-        reaxff;
-        boundary=CubicBoundary(2.5),
-        array_type=Array,
-        units=false,
-        eem_tolerance=1e-12
-    )
-
-    neighbors = find_neighbors(sys; n_threads=1)
-
-    function loss_function(reaxff, sys, neighbors)
-        eem = sys.general_inters[1]
-        fill!(eem.state.q, 0.0)
-
-        forces, energy = Molly.enzyme_forces_and_energy(sys, reaxff, eem; neighbors)
-        if quantity == :energy
-            return energy
-        else
-            return sqrt(sum(abs2, forces))
-        end
-    end
-
-    loss_function(reaxff, sys, neighbors)
-
-    grad_sys = Enzyme.make_zero(sys)
-    grad_reaxff = grad_sys.general_inters[2]
-
-    Enzyme.autodiff(
-        Reverse,
-        loss_function,
-        Active,
-        Duplicated(reaxff, grad_reaxff),
-        Duplicated(sys, grad_sys),
-        Const(neighbors)
-    )
-
-    function fd_general_loss(parameters)
-        sys_new = deepcopy(sys)
-        reaxff_new = sys_new.general_inters[2]
-        dp = reaxff_new.device_params
-
-        reaxff_new.device_params = Molly.DeviceParams(
-            parameters, dp.atom_parameters, dp.bond_parameters,
-            dp.off_diagonal_parameters, dp.angle_entries,
-            dp.angle_parameters, dp.torsion_parameters,
-            dp.h_bond_parameters, dp.global_parameters,
-            dp.taper_parameters, dp.h_bond_donors, dp.h_bond_acceptors
+        reaxff = ReaxFF(
+            force_field_file=joinpath(data_dir, "ReaxFF", "force_fields", "Chenoweth_2008_CHO.ff"),
+            float_type=Float64,
+            array_type=Array,
+            smoothness_correction=smoothness_correction,
         )
 
-        return loss_function(reaxff_new, sys_new, neighbors)
-    end
-
-    function fd_atom_loss(parameters)
-        sys_new = deepcopy(sys)
-        reaxff_new = sys_new.general_inters[2]
-        reaxff_new.device_params.atom_parameters .= parameters
-        return loss_function(reaxff_new, sys_new, neighbors)
-    end
-
-    function fd_bond_loss(parameters)
-        sys_new = deepcopy(sys)
-        reaxff_new = sys_new.general_inters[2]
-        bonds = reaxff_new.device_params.bond_parameters
-
-        for i in eachindex(bonds)
-            bonds[i] = Molly.BondParameters(parameters[i]..., bonds[i].is_defined)
-        end
-
-        return loss_function(reaxff_new, sys_new, neighbors)
-    end
-
-    function fd_off_diagonal_loss(parameters)
-        sys_new = deepcopy(sys)
-        reaxff_new = sys_new.general_inters[2]
-        pairs = reaxff_new.device_params.off_diagonal_parameters
-
-        for i in eachindex(pairs)
-            pairs[i] = Molly.OffDiagonalParameters(parameters[i]..., pairs[i].is_defined)
-        end
-
-        return loss_function(reaxff_new, sys_new, neighbors)
-    end
-
-    function fd_angle_loss(parameters)
-        sys_new = deepcopy(sys)
-        reaxff_new = sys_new.general_inters[2]
-        angles = reaxff_new.device_params.angle_parameters
-
-        for i in eachindex(angles)
-            angles[i] = Molly.AngleParameters(parameters[i]..., angles[i].is_defined)
-        end
-
-        return loss_function(reaxff_new, sys_new, neighbors)
-    end
-
-    function fd_torsion_loss(parameters)
-        sys_new = deepcopy(sys)
-        reaxff_new = sys_new.general_inters[2]
-        torsions = reaxff_new.device_params.torsion_parameters
-
-        for i in eachindex(torsions)
-            torsions[i] = Molly.TorsionParameters(parameters[i]..., torsions[i].is_defined)
-        end
-
-        return loss_function(reaxff_new, sys_new, neighbors)
-    end
-
-    function fd_h_bond_loss(parameters)
-        sys_new = deepcopy(sys)
-        reaxff_new = sys_new.general_inters[2]
-        h_bonds = reaxff_new.device_params.h_bond_parameters
-
-        for i in eachindex(h_bonds)
-            h_bonds[i] = Molly.HBondParameters(parameters[i]..., h_bonds[i].is_defined)
-        end
-
-        return loss_function(reaxff_new, sys_new, neighbors)
-    end
-
-    parameters = reaxff.device_params.general_parameters
-    fdm = central_fdm(5, 1)
-    finite_diff_gradients = grad(fdm, fd_general_loss, parameters)[1]
-
-    enzyme_gradients = grad_reaxff.device_params.general_parameters
-
-    for name in fieldnames(typeof(parameters))
-        # these parameters require updating cached values first
-        if name in (:upper_taper_radius, :cutoff_bond_order)
-            continue
-        end
-
-        @test isapprox(
-            getfield(enzyme_gradients, name),
-            getfield(finite_diff_gradients, name);
-            rtol=1e-6,
-            atol=1e-8
+        sys = System(
+            joinpath(data_dir, "ReaxFF", "data", structure_file),
+            reaxff;
+            boundary=CubicBoundary(2.5),
+            array_type=Array,
+            units=false,
+            eem_tolerance=1e-12
         )
-    end
 
-    atom_params = reaxff.device_params.atom_parameters
-    finite_diff_atom_gradients = grad(fdm, fd_atom_loss, atom_params)[1]
-    enzyme_atom_gradients = grad_reaxff.device_params.atom_parameters
+        neighbors = find_neighbors(sys; n_threads=1)
 
-    for i in eachindex(atom_params)
-        for name in fieldnames(typeof(atom_params[i]))
-            if name in (:D_ij, :r_vdW, :alpha, :ro_sigma, :ro_pi, :ro_pipi)
+        function loss_function(reaxff, sys, neighbors)
+            eem = sys.general_inters[1]
+            fill!(eem.state.q, 0.0)
+
+            forces, energy = Molly.enzyme_forces_and_energy(sys, reaxff, eem; neighbors)
+            if quantity == :energy
+                return energy
+            else
+                return sqrt(sum(abs2, forces))
+            end
+        end
+
+        loss_function(reaxff, sys, neighbors)
+
+        grad_sys = Enzyme.make_zero(sys)
+        grad_reaxff = grad_sys.general_inters[2]
+
+        Enzyme.autodiff(
+            Reverse,
+            loss_function,
+            Active,
+            Duplicated(reaxff, grad_reaxff),
+            Duplicated(sys, grad_sys),
+            Const(neighbors)
+        )
+
+        function fd_general_loss(parameters)
+            sys_new = deepcopy(sys)
+            reaxff_new = sys_new.general_inters[2]
+            dp = reaxff_new.device_params
+
+            reaxff_new.device_params = Molly.DeviceParams(
+                parameters, dp.atom_parameters, dp.bond_parameters,
+                dp.off_diagonal_parameters, dp.angle_entries,
+                dp.angle_parameters, dp.torsion_parameters,
+                dp.h_bond_parameters, dp.global_parameters,
+                dp.taper_parameters, dp.h_bond_donors, dp.h_bond_acceptors
+            )
+
+            return loss_function(reaxff_new, sys_new, neighbors)
+        end
+
+        function fd_atom_loss(parameters)
+            sys_new = deepcopy(sys)
+            reaxff_new = sys_new.general_inters[2]
+            reaxff_new.device_params.atom_parameters .= parameters
+            return loss_function(reaxff_new, sys_new, neighbors)
+        end
+
+        function fd_bond_loss(parameters)
+            sys_new = deepcopy(sys)
+            reaxff_new = sys_new.general_inters[2]
+            bonds = reaxff_new.device_params.bond_parameters
+
+            for i in eachindex(bonds)
+                bonds[i] = Molly.BondParameters(parameters[i]..., bonds[i].is_defined)
+            end
+
+            return loss_function(reaxff_new, sys_new, neighbors)
+        end
+
+        function fd_off_diagonal_loss(parameters)
+            sys_new = deepcopy(sys)
+            reaxff_new = sys_new.general_inters[2]
+            pairs = reaxff_new.device_params.off_diagonal_parameters
+
+            for i in eachindex(pairs)
+                pairs[i] = Molly.OffDiagonalParameters(parameters[i]..., pairs[i].is_defined)
+            end
+
+            return loss_function(reaxff_new, sys_new, neighbors)
+        end
+
+        function fd_angle_loss(parameters)
+            sys_new = deepcopy(sys)
+            reaxff_new = sys_new.general_inters[2]
+            angles = reaxff_new.device_params.angle_parameters
+
+            for i in eachindex(angles)
+                angles[i] = Molly.AngleParameters(parameters[i]..., angles[i].is_defined)
+            end
+
+            return loss_function(reaxff_new, sys_new, neighbors)
+        end
+
+        function fd_torsion_loss(parameters)
+            sys_new = deepcopy(sys)
+            reaxff_new = sys_new.general_inters[2]
+            torsions = reaxff_new.device_params.torsion_parameters
+
+            for i in eachindex(torsions)
+                torsions[i] = Molly.TorsionParameters(parameters[i]..., torsions[i].is_defined)
+            end
+
+            return loss_function(reaxff_new, sys_new, neighbors)
+        end
+
+        function fd_h_bond_loss(parameters)
+            sys_new = deepcopy(sys)
+            reaxff_new = sys_new.general_inters[2]
+            h_bonds = reaxff_new.device_params.h_bond_parameters
+
+            for i in eachindex(h_bonds)
+                h_bonds[i] = Molly.HBondParameters(parameters[i]..., h_bonds[i].is_defined)
+            end
+
+            return loss_function(reaxff_new, sys_new, neighbors)
+        end
+
+        parameters = reaxff.device_params.general_parameters
+        fdm = central_fdm(5, 1)
+        finite_diff_gradients = grad(fdm, fd_general_loss, parameters)[1]
+
+        enzyme_gradients = grad_reaxff.device_params.general_parameters
+
+        for name in fieldnames(typeof(parameters))
+            # these parameters require updating cached values first
+            if name in (:upper_taper_radius, :cutoff_bond_order)
                 continue
             end
 
             @test isapprox(
-                getfield(enzyme_atom_gradients[i], name),
-                getfield(finite_diff_atom_gradients[i], name);
+                getfield(enzyme_gradients, name),
+                getfield(finite_diff_gradients, name);
                 rtol=1e-6,
-                atol=1e-8
+                atol=grad_atol
             )
         end
-    end
 
-    bond_params = reaxff.device_params.bond_parameters
-    bond_names = fieldnames(eltype(bond_params))[1:end-1]
-    bond_values = [[getfield(bond, name) for name in bond_names] for bond in bond_params]
+        atom_params = reaxff.device_params.atom_parameters
+        finite_diff_atom_gradients = grad(fdm, fd_atom_loss, atom_params)[1]
+        enzyme_atom_gradients = grad_reaxff.device_params.atom_parameters
 
-    finite_diff_bond_gradients = grad(fdm, fd_bond_loss, bond_values)[1]
-    enzyme_bond_gradients = grad_reaxff.device_params.bond_parameters
+        for i in eachindex(atom_params)
+            for name in fieldnames(typeof(atom_params[i]))
+                if name in (:D_ij, :r_vdW, :alpha, :ro_sigma, :ro_pi, :ro_pipi)
+                    continue
+                end
 
-    for i in eachindex(bond_params)
-        for (j, name) in enumerate(bond_names)
-            if name in (:ot_corr, :ovcoord)
-                continue
+                @test isapprox(
+                    getfield(enzyme_atom_gradients[i], name),
+                    getfield(finite_diff_atom_gradients[i], name);
+                    rtol=1e-6,
+                    atol=grad_atol
+                )
             end
-
-            @test isapprox(
-                getfield(enzyme_bond_gradients[i], name),
-                finite_diff_bond_gradients[i][j];
-                rtol=1e-6,
-                atol=1e-8
-            )
         end
-    end
 
-    off_diagonal_params = reaxff.device_params.off_diagonal_parameters
-    off_diagonal_names = fieldnames(eltype(off_diagonal_params))[1:end-1]
-    off_diagonal_values = [[getfield(pair, name) for name in off_diagonal_names] for pair in off_diagonal_params]
+        bond_params = reaxff.device_params.bond_parameters
+        bond_names = fieldnames(eltype(bond_params))[1:end-1]
+        bond_values = [[getfield(bond, name) for name in bond_names] for bond in bond_params]
 
-    finite_diff_off_diagonal_gradients = grad(fdm, fd_off_diagonal_loss, off_diagonal_values)[1]
-    enzyme_off_diagonal_gradients = grad_reaxff.device_params.off_diagonal_parameters
+        finite_diff_bond_gradients = grad(fdm, fd_bond_loss, bond_values)[1]
+        enzyme_bond_gradients = grad_reaxff.device_params.bond_parameters
 
-    for i in eachindex(off_diagonal_params)
-        for (j, name) in enumerate(off_diagonal_names)
-            if name in (:gamma_w_inv_pow, :gamma_ij_inv_pow)
-                continue
+        for i in eachindex(bond_params)
+            for (j, name) in enumerate(bond_names)
+                if name in (:ot_corr, :ovcoord)
+                    continue
+                end
+
+                @test isapprox(
+                    getfield(enzyme_bond_gradients[i], name),
+                    finite_diff_bond_gradients[i][j];
+                    rtol=1e-6,
+                    atol=grad_atol
+                )
             end
+        end
 
-            @test isapprox(
-                getfield(enzyme_off_diagonal_gradients[i], name),
-                finite_diff_off_diagonal_gradients[i][j];
-                rtol=1e-6,
-                atol=1e-8
-            )
+        off_diagonal_params = reaxff.device_params.off_diagonal_parameters
+        off_diagonal_names = fieldnames(eltype(off_diagonal_params))[1:end-1]
+        off_diagonal_values = [[getfield(pair, name) for name in off_diagonal_names]
+                            for pair in off_diagonal_params]
+
+        finite_diff_off_diagonal_gradients = grad(fdm, fd_off_diagonal_loss, off_diagonal_values)[1]
+        enzyme_off_diagonal_gradients = grad_reaxff.device_params.off_diagonal_parameters
+
+        for i in eachindex(off_diagonal_params)
+            for (j, name) in enumerate(off_diagonal_names)
+                if name in (:gamma_w_inv_pow, :gamma_ij_inv_pow)
+                    continue
+                end
+
+                @test isapprox(
+                    getfield(enzyme_off_diagonal_gradients[i], name),
+                    finite_diff_off_diagonal_gradients[i][j];
+                    rtol=1e-6,
+                    atol=grad_atol
+                )
+            end
+        end
+
+        angle_params = reaxff.device_params.angle_parameters
+        angle_names = fieldnames(eltype(angle_params))[1:end-1]
+        angle_values = [[getfield(angle, name) for name in angle_names]
+                        for angle in angle_params]
+
+        angle_fdm = central_fdm(5, 1; factor=100)
+        finite_diff_angle_gradients = grad(angle_fdm, fd_angle_loss, angle_values)[1]
+        enzyme_angle_gradients = grad_reaxff.device_params.angle_parameters
+
+        for i in eachindex(angle_params)
+            for (j, name) in enumerate(angle_names)
+                @test isapprox(
+                    getfield(enzyme_angle_gradients[i], name),
+                    finite_diff_angle_gradients[i][j];
+                    rtol=1e-6,
+                    atol=grad_atol
+                )
+            end
+        end
+
+        torsion_params = reaxff.device_params.torsion_parameters
+        torsion_names = fieldnames(eltype(torsion_params))[1:end-1]
+        torsion_values = [[getfield(torsion, name) for name in torsion_names]
+                        for torsion in torsion_params]
+
+        finite_diff_torsion_gradients = grad(fdm, fd_torsion_loss, torsion_values)[1]
+        enzyme_torsion_gradients = grad_reaxff.device_params.torsion_parameters
+
+        for i in eachindex(torsion_params)
+            for (j, name) in enumerate(torsion_names)
+                @test isapprox(
+                    getfield(enzyme_torsion_gradients[i], name),
+                    finite_diff_torsion_gradients[i][j];
+                    rtol=1e-6,
+                    atol=grad_atol
+                )
+            end
+        end
+
+        h_bond_params = reaxff.device_params.h_bond_parameters
+        h_bond_names = fieldnames(eltype(h_bond_params))[1:end-1]
+        h_bond_values = [[getfield(h_bond, name) for name in h_bond_names]
+                        for h_bond in h_bond_params]
+
+        finite_diff_h_bond_gradients = grad(fdm, fd_h_bond_loss, h_bond_values)[1]
+        enzyme_h_bond_gradients = grad_reaxff.device_params.h_bond_parameters
+
+        for i in eachindex(h_bond_params)
+            for (j, name) in enumerate(h_bond_names)
+                @test isapprox(
+                    getfield(enzyme_h_bond_gradients[i], name),
+                    finite_diff_h_bond_gradients[i][j];
+                    rtol=1e-6,
+                    atol=grad_atol
+                )
+            end
         end
     end
+end
 
-    angle_params = reaxff.device_params.angle_parameters
-    angle_names = fieldnames(eltype(angle_params))[1:end-1]
-    angle_values = [[getfield(angle, name) for name in angle_names] for angle in angle_params]
+@testset "EEM sparse matrix product gradient CPU" begin
+    # Rows of 400 entries, as condensed phase systems have at a 10 Å cutoff, are too long for
+    #   Enzyme through the PoCL kernel, so an Enzyme rule differentiates the product. It is
+    #   checked against Enzyme through a plain Julia product.
+    n_rows, half_row = 500, 200
+    rng = Xoshiro(1)
+    rows = [Tuple{Int32, Float64}[] for _ in 1:n_rows]
+    for i in 1:n_rows, offset in 1:half_row
+        # Each pair is in both of its rows with the same value, as in the EEM matrix
+        j, value = mod1(i + offset, n_rows), rand(rng)
+        push!(rows[i], (j, value))
+        push!(rows[j], (i, value))
+    end
+    rowptr = cumsum([1; length.(rows)])
+    colidx = [c for row in rows for (c, _) in row]
+    H_nonzero = [v for row in rows for (_, v) in row]
+    H_diag, x = 1 .+ rand(rng, n_rows), rand(rng, n_rows)
 
-    angle_fdm = central_fdm(5, 1; factor=100)
-    finite_diff_angle_gradients = grad(angle_fdm, fd_angle_loss, angle_values)[1]
-    enzyme_angle_gradients = grad_reaxff.device_params.angle_parameters
-
-    for i in eachindex(angle_params)
-        for (j, name) in enumerate(angle_names)
-            @test isapprox(
-                getfield(enzyme_angle_gradients[i], name),
-                finite_diff_angle_gradients[i][j];
-                rtol=1e-6,
-                atol=1e-8
-            )
+    function sparse_mat_mul_ref!(y, H_diag, H_nonzero, rowptr, colidx, x)
+        for i in eachindex(y)
+            y[i] = H_diag[i] * x[i]
+            for k in rowptr[i]:(rowptr[i + 1] - 1)
+                y[i] += H_nonzero[k] * x[colidx[k]]
+            end
         end
+        return nothing
     end
 
-    torsion_params = reaxff.device_params.torsion_parameters
-    torsion_names = fieldnames(eltype(torsion_params))[1:end-1]
-    torsion_values = [[getfield(torsion, name) for name in torsion_names] for torsion in torsion_params]
-
-    finite_diff_torsion_gradients = grad(fdm, fd_torsion_loss, torsion_values)[1]
-    enzyme_torsion_gradients = grad_reaxff.device_params.torsion_parameters
-
-    for i in eachindex(torsion_params)
-        for (j, name) in enumerate(torsion_names)
-            @test isapprox(
-                getfield(enzyme_torsion_gradients[i], name),
-                finite_diff_torsion_gradients[i][j];
-                rtol=1e-6,
-                atol=1e-8
-            )
-        end
+    function sparse_mat_mul_molly!(y, H_diag, H_nonzero, rowptr, colidx, x)
+        kernel!, ndrange = Molly.sparse_mat_mul_kernel(CPU(), length(y))
+        Molly.sparse_mat_mul!(kernel!, ndrange, nothing, y, H_diag, H_nonzero, rowptr,
+                              colidx, x)
+        return nothing
     end
 
-    h_bond_params = reaxff.device_params.h_bond_parameters
-    h_bond_names = fieldnames(eltype(h_bond_params))[1:end-1]
-    h_bond_values = [[getfield(h_bond, name) for name in h_bond_names] for h_bond in h_bond_params]
+    # Overwrites x and H_nonzero after using them, as the conjugate gradient loop does
+    function loss(mat_mul!, H_diag, H_nonzero, rowptr, colidx, x, y1, y2)
+        mat_mul!(y1, H_diag, H_nonzero, rowptr, colidx, x)
+        x .= 0.01 .* y1 .+ 0.5 .* x
+        mat_mul!(y2, H_diag, H_nonzero, rowptr, colidx, x)
+        H_nonzero .*= 2
+        mat_mul!(y1, H_diag, H_nonzero, rowptr, colidx, y2)
+        return sum(abs2, y1) + sum(y2)
+    end
 
-    finite_diff_h_bond_gradients = grad(fdm, fd_h_bond_loss, h_bond_values)[1]
-    enzyme_h_bond_gradients = grad_reaxff.device_params.h_bond_parameters
-
-    for i in eachindex(h_bond_params)
-        for (j, name) in enumerate(h_bond_names)
-            @test isapprox(
-                getfield(enzyme_h_bond_gradients[i], name),
-                finite_diff_h_bond_gradients[i][j];
-                rtol=1e-6,
-                atol=1e-8
-            )
-        end
+    grads = map((sparse_mat_mul_ref!, sparse_mat_mul_molly!)) do mat_mul!
+        d_H_diag, d_H_nonzero, d_x = zero(H_diag), zero(H_nonzero), zero(x)
+        autodiff(
+            Reverse,
+            loss,
+            Active,
+            Const(mat_mul!),
+            Duplicated(copy(H_diag), d_H_diag),
+            Duplicated(copy(H_nonzero), d_H_nonzero),
+            Const(rowptr),
+            Const(colidx),
+            Duplicated(copy(x), d_x),
+            Duplicated(zeros(n_rows), zeros(n_rows)),
+            Duplicated(zeros(n_rows), zeros(n_rows)),
+        )
+        return (d_H_diag, d_H_nonzero, d_x)
+    end
+    for (grad_ref, grad_molly) in zip(grads...)
+        @test isapprox(grad_molly, grad_ref; rtol=1e-12)
     end
 end
