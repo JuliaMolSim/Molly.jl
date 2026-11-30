@@ -134,27 +134,27 @@ function AlchemicalPartition(thermo_states::AbstractArray{<:ThermoState};
     end
 
     # 2. Partition Neighbor Lists
+    # Held as sparse pair lists, not dense masks: a dense device mask costs n_atoms^2 bytes.
+    # Every pair that touches a solute atom moves from the master system to the λ systems, and
+    # both the pairs the master drops and the pairs the λ systems keep are O(n_solute * n_atoms).
     ref_nfinder = ref_sys.neighbor_finder
-    base_eligible_cpu, base_special_cpu = neighbor_finder_masks(ref_nfinder, length(ref_sys))
-    n_atoms = size(base_eligible_cpu, 1)
-
-    master_eligible_cpu = copy(base_eligible_cpu)
-    for idx in solute_indices
-        master_eligible_cpu[idx, :] .= false
-        master_eligible_cpu[:, idx] .= false
-    end
-
-    specific_eligible_cpu = copy(base_eligible_cpu)
-    solvent_indices = [i for i in 1:n_atoms if !(i in solute_indices)]
-
-    if !isempty(solvent_indices)
-        specific_eligible_cpu[solvent_indices, solvent_indices] .= false
-    end
-
+    n_atoms = length(ref_sys)
     AT = array_type(ref_sys)
-    master_eligible = to_device(master_eligible_cpu, AT)
-    λ_eligible      = to_device(specific_eligible_cpu, AT)
-    special_mask    = to_device(base_special_cpu, AT)
+
+    base_excluded, base_special = neighbor_finder_pairs(ref_nfinder, n_atoms)
+    solute_touching = normalize_pairs([(i, j) for i in solute_indices for j in 1:n_atoms if j != i];
+                                      n_atoms=n_atoms)
+    excluded_set = Set(base_excluded)
+
+    # The master keeps the pairs of unperturbed atoms it had, minus everything touching a solute
+    master_eligible = SparsePairMatrix(n_atoms, vcat(base_excluded, solute_touching);
+                                       listed=false, array_type=AT)
+    # The λ systems see only the solute pairs that were eligible to begin with. That is almost
+    # nothing out of n_atoms^2, so here the listed pairs are the eligible ones, not the excluded
+    # ones, which `apply_sparse_eligible!` and the pair kernels read from `listed`
+    λ_eligible = SparsePairMatrix(n_atoms, [p for p in solute_touching if !(p in excluded_set)];
+                                  listed=true, array_type=AT)
+    special_mask = SparsePairMatrix(n_atoms, base_special; listed=true, array_type=AT)
 
     # 3. Extract and Partition Interaction Lists
     list_1a = [Vector{InteractionList1Atoms}() for _ in 1:n_λ]
