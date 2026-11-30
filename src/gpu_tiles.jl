@@ -747,7 +747,7 @@ function reorder_check_kernel!(coords_reordered, velocities_reordered, coords_va
     @inbounds if i <= N
         original_i = seq[i]
         c = coords[original_i]
-        coords_reordered[i] = c
+        coords_reordered[i] = reordered_coord(c, boundary)
         velocities_reordered[i] = velocities[original_i]
         max_1 = sq_displacement(c, ref_coords[original_i], boundary, F, dist_unit, T)
         if !isnothing(inner)
@@ -1883,8 +1883,8 @@ function reorder_system_gpu!(buffers, sys, ::Val{reorder_atoms}) where reorder_a
     backend = get_backend(sys.coords)
     launch_kernel!(reorder_system_kernel!(backend, 256),
         buffers.coords_reordered, buffers.velocities_reordered, buffers.atoms_reordered,
-        sys.coords, sys.velocities, sys.atoms, buffers.morton_seq, Val(reorder_atoms);
-        ndrange=N)
+        sys.coords, sys.velocities, sys.atoms, buffers.morton_seq, sys.boundary,
+        Val(reorder_atoms); ndrange=N)
     return nothing
 end
 
@@ -2087,12 +2087,25 @@ positions in `inv_morton_seq`.
     inv_morton_seq[morton_seq[i]] = i
 end
 
+# The reordered coordinates of a triclinic box are wrapped into the brick of `morton_coord`,
+#   which the atoms were ordered in. The atoms of a block are then close together as stored
+#   unless the block lies across a face of the brick, as `tile_single_image` needs, whereas
+#   coordinates in the triclinic cell split every block that lies across one of its faces.
+#   The tiled kernels only use the reordered coordinates for the displacements of pairs.
+#   With approximate images these do not depend on the image of each atom. The exact
+#   images are searched one lattice vector away from the coordinates given, which finds
+#   them for coordinates in the triclinic cell but not in the brick, so the coordinates
+#   are then kept as they are.
+@inline reordered_coord(c, boundary) = c
+@inline reordered_coord(c, boundary::TriclinicBoundary{<:Any, <:Any, <:Any, true}) =
+    morton_coord(c, boundary)
+
 @kernel inbounds=true function reorder_system_kernel!(coords_reordered, velocities_reordered,
                         atoms_reordered, @Const(coords), @Const(velocities), @Const(atoms),
-                        @Const(seq), ::Val{reorder_atoms}) where reorder_atoms
+                        @Const(seq), boundary, ::Val{reorder_atoms}) where reorder_atoms
     i = @index(Global, Linear)
     original_i = seq[i]
-    coords_reordered[i] = coords[original_i]
+    coords_reordered[i] = reordered_coord(coords[original_i], boundary)
     velocities_reordered[i] = velocities[original_i]
     if reorder_atoms
         atoms_reordered[i] = atoms[original_i]
@@ -2392,21 +2405,28 @@ end
 end
 
 #=
-For the boundaries with a rectangular box, the displacements of the pairs of a tile can
-be found by subtracting the coordinates of atom i from those of atom j once the image of
-atom i closest to a reference point is taken, rather than by finding the minimum image of
-each pair, which takes several times as many instructions as the subtraction. With the
+For the periodic boundaries, the displacements of the pairs of a tile can be found by
+subtracting the coordinates of atom i from those of atom j once the image of atom i
+closest to a reference point is taken, rather than by finding the minimum image of each
+pair, which takes several times as many instructions as the subtraction. With the
 reference point the first atom of block j, this gives the minimum image of every pair
 within the cutoff if the other atoms of block j are within `d` of it, with `d` plus the
 cutoff less than half the shortest side of the box. The nearer image of a pair beyond the
 cutoff can be missed, but the image used is then beyond the cutoff too.
+For a TriclinicBoundary the sides are the diagonal components of the basis vectors and
+the image of atom i is found one basis vector at a time, see `image_closest`. A
+displacement shorter than half the shortest of these sides has every component smaller
+than half the matching side, so it is the image that this finds and no other image is as
+short. An image of the displacement from the reference point to atom i that gives a pair
+within the cutoff is shorter than `d` plus the cutoff, so it is the one used.
 Returns whether this holds for the segment, `coords_j` being the atom of block j of this
 lane and `ref_j` the first one, and the image of atom i to use if so.
 The other boundaries use the minimum image of each pair.
 Called by every work-item of the segment, of a sub-group of width `W`.
 =#
-@inline function tile_single_image(coords_i, coords_j, ref_j,
-                                   boundary::Union{CubicBoundary, RectangularBoundary},
+const SingleImageBoundary = Union{CubicBoundary, RectangularBoundary, TriclinicBoundary}
+
+@inline function tile_single_image(coords_i, coords_j, ref_j, boundary::SingleImageBoundary,
                                    ::Val{r_cut2}, ::Val{W}) where {r_cut2, W}
     return tile_single_image(coords_i, coords_j, ref_j, boundary, sqrt(r_cut2), Val(W))
 end
@@ -2415,9 +2435,8 @@ end
 # With `paired`, see "Tiles of 64 work-items", both segments of the sub-group hold the atoms
 #   of block j, so a vote over the sub-group gives the result rather than a reduction over
 #   the segment, and the result is uniform over the sub-group
-@inline function tile_single_image(coords_i, coords_j, ref_j,
-                                   boundary::Union{CubicBoundary, RectangularBoundary}, r_cut,
-                                   ::Val{W}, ::Val{paired}=Val(false)) where {W, paired}
+@inline function tile_single_image(coords_i, coords_j, ref_j, boundary::SingleImageBoundary,
+                                   r_cut, ::Val{W}, ::Val{paired}=Val(false)) where {W, paired}
     d2 = ustrip(sum(abs2, coords_j - ref_j))
     if !paired
         offset = Int32(TILE_WIDTH ÷ 2)
@@ -2428,7 +2447,7 @@ end
     end
     # A plain comparison rather than `minimum`, which handles NaN and signed zeros with
     #   several instructions per element on every tile
-    min_side = reduce((a, b) -> ifelse(a < b, a, b), boundary.side_lengths)
+    min_side = reduce((a, b) -> ifelse(a < b, a, b), box_sides(boundary))
     max_d = min_side / 2 - r_cut
     valid = max_d > zero(max_d) && d2 < ustrip(max_d^2)
     if paired
@@ -2450,6 +2469,17 @@ end
     v = c - p
     half_sl = side_length / 2
     return ifelse(v > half_sl, c - side_length, ifelse(v < -half_sl, c + side_length, c))
+end
+
+# In a triclinic box the basis vectors are removed from z to x, as c changes all the
+#   components, b changes x and y and a only changes x. Each component of the image is
+#   then within half the matching diagonal component of the basis vectors of `p`.
+@inline function image_closest(c, p, boundary::TriclinicBoundary{3, T}) where T
+    bv, rs = boundary.basis_vectors, boundary.reciprocal_size
+    c_im = c - bv[3] * floor((c[3] - p[3]) * rs[3] + T(0.5))
+    c_im -= bv[2] * floor((c_im[2] - p[2]) * rs[2] + T(0.5))
+    c_im -= bv[1] * floor((c_im[1] - p[1]) * rs[1] + T(0.5))
+    return c_im
 end
 
 # This lane holds the `lane`-th atom of block j, so a hit against the m-th atom of block i

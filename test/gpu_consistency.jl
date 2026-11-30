@@ -487,6 +487,11 @@ end
                                   SVector(-d / 3, sqrt(T(2)) * d / 3, sqrt(T(6)) * d / 3)),
                 TriclinicBoundary(SVector(d, d, d), SVector(acos(T(-1/3)), acos(T(-1/3)),
                                                             acos(T(-1/3)))),
+                # A skewed cell with exact images, which are only found for coordinates
+                #   in the triclinic cell
+                TriclinicBoundary(SVector(T(4.5), zero(T), zero(T)),
+                                  SVector(T(4.05), T(4.5), zero(T)),
+                                  SVector(T(-3.6), T(3.15), T(4.5)); approx_images=false),
             )
             r_cut = T(1.0)
             for boundary in boundaries
@@ -579,15 +584,18 @@ end
                 end
 
                 if boundary isa TriclinicBoundary
-                    # Coordinates moved by lattice vectors give the same forces, since the
-                    #   Morton order and the block bounds wrap them into the box
                     B = Molly.box_matrix(boundary)
                     rng = Xoshiro(8)
-                    coords_shifted = [c + B * SVector{3, T}(rand(rng, -2:2), rand(rng, -2:2),
-                                                           rand(rng, -2:2)) for c in coords]
-                    gpu_sys_shifted = System(gpu_sys; coords=AT(coords_shifted))
-                    fs_gpu = Array(forces(gpu_sys_shifted, nothing))
-                    @test maximum(norm.(fs_gpu .- fs_cpu)) < 1e-8 * maximum(norm.(fs_cpu))
+                    if boundary isa TriclinicBoundary{<:Any, <:Any, <:Any, true}
+                        # Coordinates moved by lattice vectors give the same forces, since
+                        #   the Morton order and the block bounds wrap them into the box.
+                        #   Exact images are only searched one lattice vector away.
+                        coords_shifted = [c + B * SVector{3, T}(rand(rng, -2:2), rand(rng, -2:2),
+                                                               rand(rng, -2:2)) for c in coords]
+                        gpu_sys_shifted = System(gpu_sys; coords=AT(coords_shifted))
+                        fs_gpu = Array(forces(gpu_sys_shifted, nothing))
+                        @test maximum(norm.(fs_gpu .- fs_cpu)) < 1e-8 * maximum(norm.(fs_cpu))
+                    end
 
                     # The triclinic box test is exact, checked against the distance between
                     #   the boxes over all images up to three lattice vectors away
@@ -608,6 +616,31 @@ end
                         within = Molly.boxes_within_cutoff(min_1, min_1 + ext_1, min_2,
                                                          min_2 + ext_2, boundary, r_cut_test^2)
                         n_wrong += (within != (dist2 <= r_cut_test^2))
+                    end
+                    @test n_wrong == 0
+
+                    # The image of atom i closest to a reference point gives the minimum
+                    #   image of every pair within the cutoff with the atoms within `d` of
+                    #   that point, for `d` plus the cutoff less than half the shortest
+                    #   side, and an image beyond the cutoff of the other pairs, see
+                    #   `tile_single_image`. Checked over all images up to three lattice
+                    #   vectors away, for atoms i that are several boxes from the point.
+                    half_side = minimum(sides) / 2
+                    n_wrong = 0
+                    for _ in 1:2000
+                        r_cut_test = rand(rng, T) * half_side
+                        d = rand(rng, T) * (half_side - r_cut_test)
+                        ref = B * (6 .* rand(rng, SVector{3, T}) .- 3)
+                        c_j = ref + normalize(randn(rng, SVector{3, T})) * d
+                        dr_min = normalize(randn(rng, SVector{3, T})) * (2 * rand(rng, T) * r_cut_test)
+                        c_i = c_j - dr_min + B * SVector{3, T}(rand(rng, -2:2), rand(rng, -2:2),
+                                                               rand(rng, -2:2))
+                        dist2 = minimum(Iterators.product(-3:3, -3:3, -3:3)) do n
+                            sum(abs2, dr_min + B * SVector{3, T}(n))
+                        end
+                        dr2 = sum(abs2, c_j - Molly.image_closest(c_i, ref, boundary))
+                        n_wrong += !(dr2 > dist2 - T(1e-10) &&
+                                     (dist2 > r_cut_test^2 || dr2 < dist2 + T(1e-10)))
                     end
                     @test n_wrong == 0
                 end
