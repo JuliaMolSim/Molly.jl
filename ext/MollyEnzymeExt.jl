@@ -373,13 +373,13 @@ function EnzymeRules.reverse(config::RevConfig, func::Const{typeof(Molly.pairwis
                              velocities::Annotation, boundary::Annotation, neighbors::Const,
                              energy_units::Const{typeof(NoUnits)}, n_atoms::Const,
                              pis_nonl::Annotation{<:Tuple}, pis_nl::Annotation{<:Tuple},
-                             step_n::Const, th::Const{Val{TH}}, nt::Const{<:Val},
-                             use_vel::Const{Val{false}}, grad_safe::Const{<:Val}) where TH
+                             step_n::Const, th::Const{Val{TH}}, nt::Const{Val{NT}},
+                             use_vel::Const{Val{false}}, grad_safe::Const{<:Val}) where {TH, NT}
     seed = dret.val
     cs, as, vels, bnd = coords.val, atoms.val, velocities.val, boundary.val
     dcoords, datoms = whole_shadow(coords), whole_shadow(atoms)
     BA = cpu_annotation_type(boundary)
-    n_chunks = Threads.nthreads()
+    n_chunks = min(NT, Threads.nthreads())
     chunked = (n_chunks > 1) && !(isnothing(dcoords) && isnothing(datoms))
     if chunked
         dcoords_chunks, datoms_chunks = cpu_pairwise_chunks(cs, as, n_chunks)
