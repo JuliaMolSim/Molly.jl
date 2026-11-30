@@ -131,8 +131,20 @@
         end
 
         if AT <: AbstractGPUArray
-            # Converting the system keeps the curve
+            # Converting the system keeps the curve, on the same device and on another
+            #   device that uses a GPUNeighborFinder. A second GPU backend is rarely
+            #   available, so the conversion to another device is called directly.
             @test System(sys; coords=sys.coords).neighbor_finder.curve == :hilbert
+            c = Molly.SystemConversion{T, AT, Molly.float_type_high(sys)}(
+                    true, false, false, sys.atoms, sys.coords, sys.boundary)
+            nf_moved = Molly.convert_component(c, sys.neighbor_finder)
+            @test nf_moved isa GPUNeighborFinder
+            @test nf_moved.curve == :hilbert
+            # The CPU uses another neighbor finder, so the curve is the default after a
+            #   round trip through it
+            sys_cpu = System(sys; array_type=Array)
+            @test !(sys_cpu.neighbor_finder isa GPUNeighborFinder)
+            @test System(sys_cpu; array_type=AT).neighbor_finder.curve == :morton
         end
 
         if AT <: AbstractGPUArray

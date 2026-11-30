@@ -920,7 +920,9 @@ The exceptions are stored in the `eligible` and `special` fields as
   atoms are ordered along the new curve at the next force or energy calculation. The
   launch parameters tuned by [`optimize_tile_launch_config!`](@ref) are not tuned again,
   for that call `Molly.reset_tile_launch_config!(sys)` and then
-  `optimize_tile_launch_config!(sys)`.
+  `optimize_tile_launch_config!(sys)`. Converting the [`System`](@ref) to another
+  device keeps the curve when the new system uses a `GPUNeighborFinder` too; a
+  system converted to the CPU and back gets the default curve.
 - `array_type`: the array type used to store the excluded and special pairs on
   the GPU, for example `CuArray`. It is required unless `eligible` is given on
   the GPU, in which case its array type is used.
@@ -3295,7 +3297,9 @@ end
 #   as they are stored, sparse or dense. On the same device the type of neighbor finder is
 #   kept if it can be used by the new system. Otherwise the neighbor finder that system setup
 #   would choose for the new device, gradient safety and boundary is used, so that moving a
-#   system to another device and back gives the original type of neighbor finder.
+#   system to another device and back gives the original type of neighbor finder. The curve
+#   of a GPUNeighborFinder is kept whenever the new neighbor finder is a GPUNeighborFinder
+#   too; through a neighbor finder without one, such as on the CPU, it is the default.
 function convert_component(c::SystemConversion{<:Any, AT},
                            nf::Union{DistanceNeighborFinder, TreeNeighborFinder,
                                      CellListMapNeighborFinder, GPUNeighborFinder,
@@ -3335,7 +3339,8 @@ function convert_component(c::SystemConversion{<:Any, AT},
     end
     # The choice made by system setup
     if gpu_nf_allowed
-        return GPUNeighborFinder(; matrices..., update..., dist_cutoff=dist_cutoff,
+        curve = nf isa GPUNeighborFinder ? (curve=nf.curve,) : (;)
+        return GPUNeighborFinder(; matrices..., update..., dist_cutoff=dist_cutoff, curve...,
                                  array_type=AT)
     elseif on_gpu && gpu_cell_list_suitable(c.boundary, dist_cutoff)
         return GPUCellListNeighborFinder(; matrices..., update..., dist_cutoff=dist_cutoff,
