@@ -1072,6 +1072,7 @@ const tss_worker_block = Ref{Any}(nothing)
 
 function setup_tss_worker!(space, specs, gpu_id, ::Type{AT}) where AT
     # Host arrays are allowed, so that the worker path can be checked without a GPU
+    check_gpu_device(gpu_id, Val(AT <: AbstractGPUArray))
     set_gpu_device!(gpu_id, Val(AT <: AbstractGPUArray))
     states = findall(!isnothing, space.partition.λ_atoms)
     local_space = localize_state_space(space, states, AT)
