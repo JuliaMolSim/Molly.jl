@@ -478,7 +478,6 @@ function check_position_constraints(sys::System{<:Any, <:Any, FT}, ca::SETTLE) w
     max_storage = allocate(backend, FT, length(ca.clusters))
     max_dist_error(backend, 128)(ca.clusters, sys.coords, sys.boundary, max_storage;
                                  ndrange=length(ca.clusters))
-    KernelAbstractions.synchronize(backend)
     return maximum(Array(max_storage)) < ustrip(ca.dist_tolerance)
 end
 
@@ -492,7 +491,6 @@ function check_velocity_constraints(sys::System{<:Any, <:Any, FT}, ca::SETTLE) w
     max_storage = allocate(backend, FT, length(ca.clusters))
     max_vel_error(backend, 128)(ca.clusters, sys.coords, sys.velocities, sys.boundary,
                                 max_storage; ndrange=length(ca.clusters))
-    KernelAbstractions.synchronize(backend)
     return maximum(Array(max_storage)) < ustrip(ca.vel_tolerance)
 end
 

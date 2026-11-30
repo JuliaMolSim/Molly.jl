@@ -1994,7 +1994,6 @@ function grid_placement_batch!(grid_indices, grid_fractions, coords, recip_box, 
 
     kernel! = grid_placement_kernel_batch!(backend, n_threads_gpu)
     kernel!(grid_indices, grid_fractions, coords, recip_box, mesh_dims; ndrange=(n_batches,n_atoms))
-    KernelAbstractions.synchronize(backend)
     return grid_indices, grid_fractions
 end
 
@@ -2077,7 +2076,6 @@ function update_bsplines_batch!(bsplines_θ, bsplines_dθ, grid_fractions, order
 
     kernel! = update_bsplines_kernel_batch!(backend, n_threads_gpu)
     kernel!(bsplines_θ, bsplines_dθ, grid_fractions, order; ndrange=(n_batches,n_atoms))
-    KernelAbstractions.synchronize(backend)
     return bsplines_θ, bsplines_dθ
 end
 
@@ -2152,7 +2150,6 @@ function spread_charge_batch!(charge_grid::AbstractArray{T, 4}, buffer, grid_ind
     charge_grid .= zero(T)
     kernel!(charge_grid, grid_indices, bsplines_θ, mesh_dims, order, atoms, scheduler, Val(T);
             ndrange=(n_batches,n_atoms))
-    KernelAbstractions.synchronize(backend)
     return charge_grid
 end
 
@@ -2250,7 +2247,6 @@ function recip_conv_batch!(vir, buffer_virial, recip_grid::AbstractArray{Complex
     kernel!(buffer_virial, buffer, recip_grid, bsm_x, bsm_y, bsm_z, recip_box, mesh_dims,
             energy_units, f_div_ϵr, factor, boxfactor, Val(needs_vir), Val(needs_pe);
             ndrange=(n_batches, len_recipg))
-    KernelAbstractions.synchronize(backend)
     if needs_vir
         # The mesh sums both k and -k, so the virial needs the same 1/2 as the energy.
         vir_slots = dropdims(sum(from_device(buffer_virial); dims=4); dims=4)
@@ -2347,7 +2343,6 @@ function interpolate_force_batch!(Fs, charge_grid::AbstractArray{T, 4}, grid_ind
     kernel!(Fs_flat, charge_grid, grid_indices, bsplines_θ, bsplines_dθ, recip_box_nou,
             mesh_dims, order, unit_scale, atoms, scheduler, Val(T);
             ndrange=(n_batches, n_atoms))
-    KernelAbstractions.synchronize(backend)
     
     f_sum = dropdims(sum(Fs_flat .* (1-λ, λ), dims=1),dims=1)
     Fs .+= reinterpret(SVector{3, T}, f_sum) .* force_units

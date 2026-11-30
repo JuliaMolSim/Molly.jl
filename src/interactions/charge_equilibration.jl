@@ -1367,7 +1367,6 @@ function charge_equilibration!(
     # rz should be non-negative
     if !isfinite(rz) || rz < -QEq_tolerance
         eem.state.q .= eem.state.q_backup
-        synchronize(backend)
         error("EEM QEq failed at step $step_n, iteration 0: rz=$rz, squared tolerance=$QEq_tolerance")
     end
     rz = max(rz, zero(QT))     # small negative value within tolerance assumed to be floating point roundoff and converged
@@ -1451,13 +1450,11 @@ function charge_equilibration!(
         if !isfinite(rz)
             dHd = scalar_getindex(eem.state.buffers, 4)
             eem.state.q .= eem.state.q_backup
-            synchronize(backend)
             error("EEM QEq failed at step $step_n, iteration $iter: rz=$rz, rz_old=$rz_old, dHd=$dHd, squared tolerance=$QEq_tolerance")
         end
 
         if rz < -QEq_tolerance
             eem.state.q .= eem.state.q_backup
-            synchronize(backend)
             error("EEM QEq failed at step $step_n, iteration $iter: rz=$rz, squared tolerance=$QEq_tolerance")
         end
 
@@ -1481,7 +1478,6 @@ function charge_equilibration!(
 
     if iter == eem.max_iterations && rz > QEq_tolerance
         eem.state.q .= eem.state.q_backup
-        synchronize(backend)
         error("EEM QEq did not converge at step $step_n after $iter iterations: rz=$rz, squared tolerance=$QEq_tolerance")
     end
 
@@ -1520,7 +1516,6 @@ end
 
 function write_charges!(sys, q, backend)
     sys.atoms .= write_atom_charge.(sys.atoms, q)
-    synchronize(backend)
     return nothing
 end
 

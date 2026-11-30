@@ -760,3 +760,65 @@ end
     simulate!(rel_settle, VelocityVerlet(dt=0.002u"ps"), 20)
     @test check_constraints(rel_settle, rel_settle.constraints[1])
 end
+
+@testset "Alchemical PME on the GPU" begin
+    # PME_λ has its own GPU kernels, compared here with the CPU in Float64.
+    # The box holds copies of waters exactly one cutoff apart, whose pairs the CPU and the
+    #   GPU may count differently, so the atoms are moved randomly by a little. Each call on
+    #   the GPU gets other coordinates than the call before it, so that a call that used
+    #   data of the call before would differ.
+    ff_solv = MolecularForceField(joinpath.(ff_dir, ["tip3p_standard.xml", "benzene.xml"])...)
+    function abfe_system(AT)
+        sys = System(joinpath(data_dir, "benzene_solv.pdb"), ff_solv;
+                     nonbonded_method=SetupPME(), dist_cutoff=1.0u"nm", center_coords=false,
+                     array_type=AT, float_type=Float64)
+        return AbsoluteFESystem(sys, 0.5, collect(1:12);
+                                scheduler=Molly.GROMACSLambdaABFEScheduler(dual=true))
+    end
+    # PME_λ alone, so that it is compared at its own precision
+    only_pme(sys) = System(sys; pairwise_inters=(), specific_inter_lists=(),
+                           general_inters=Tuple(filter(i -> i isa Molly.PME_λ,
+                                                       collect(values(sys.general_inters)))))
+    # The forces and the virial from `forces!`, which on the GPU runs PME_λ at the same time as
+    #   the pairwise forces
+    function forces_virial(sys)
+        neighbors = find_neighbors(sys, sys.neighbor_finder, nothing, 0, true; n_threads=1)
+        buffers = Molly.init_buffers!(sys, 1)
+        fs = Molly.zero_forces(sys)
+        Molly.forces!(fs, sys, neighbors, 1, buffers, Val(true); n_threads=1)
+        return from_device(fs), from_device(buffers.virial)
+    end
+    maxrel(a, b) = maximum(norm.(a .- b)) / maximum(norm.(b))
+    rng = Xoshiro(1)
+    sys_cpu = abfe_system(Array)
+    coord_sets = [wrap_coords.(sys_cpu.coords .+ [SVector{3}(randn(rng, 3)...) * 0.002u"nm"
+                                                  for _ in sys_cpu.coords], (sys_cpu.boundary,))
+                  for _ in 1:2]
+    # Each check runs on the whole system or on PME_λ alone, and gives a vector of numbers
+    checks = (
+        ("energy",          false, s -> [ustrip(potential_energy(s; n_threads=1))]),
+        ("forces",          false, s -> from_device(forces(s; n_threads=1))),
+        ("PME_λ energy",    true,  s -> [ustrip(potential_energy(s; n_threads=1))]),
+        ("PME_λ forces",    true,  s -> from_device(forces(s; n_threads=1))),
+        ("PME_λ forces!",   true,  s -> first(forces_virial(s))),
+        ("PME_λ virial",    true,  s -> vec(ustrip.(last(forces_virial(s))))),
+    )
+    pme_cpu = only_pme(sys_cpu)
+    refs = map(coord_sets) do coords
+        sys_cpu.coords .= coords
+        pme_cpu.coords .= coords
+        [f(pme ? pme_cpu : sys_cpu) for (_, pme, f) in checks]
+    end
+    for AT in array_list[2:end]
+        sys_gpu = abfe_system(AT)
+        pme_gpu = only_pme(sys_gpu)
+        @test length(pme_gpu.general_inters) == 1
+        for (k, (name, pme, f)) in enumerate(checks)
+            @testset "$name" for i in (1, 2)
+                s = pme ? pme_gpu : sys_gpu
+                s.coords .= to_device(coord_sets[i], AT)
+                @test maxrel(f(s), refs[i][k]) < 1e-10
+            end
+        end
+    end
+end
