@@ -209,14 +209,19 @@ Benchmark work-group dimensions for the tile finding kernel
 (`find_interacting_blocks_kernel!`). Tests candidates from
 `AUTOTUNE_TILE_THREAD_CANDIDATES` and returns the fastest `threads_xy` that does not cause
 a tile buffer overflow.
+They are tuned whenever the search over all pairs of blocks can be used, which is decided
+by timing it against the tree search, see `choose_tile_search!`, so also when `use_tile_tree`
+would pick the tree search.
 =#
 function autotune_tile_threads!(buffers, sys, N::Int)
     backend = get_backend(sys.coords)
     n_blocks = cld(N, TILE_WIDTH)
     # Also grows the tile list to fit, so that the candidates below do not overflow it
     find_interacting_tiles!(buffers, sys, n_blocks)
-    if use_tile_tree(sys, n_blocks, buffers.num_tile_candidates)
-        # The tree search has no work-group shape to tune
+    if n_blocks > TILE_SEARCH_MAX_ALL_PAIRS_BLOCKS ||
+            env_override("MOLLY_TILE_TREE_MIN_BLOCKS") !== nothing &&
+            use_tile_tree(sys, n_blocks, buffers.num_tile_candidates)
+        # Only the tree search is used, which has no work-group shape to tune
         return nothing
     end
     candidates = autotune_tile_thread_candidates(backend)

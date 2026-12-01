@@ -76,6 +76,19 @@
             @test Molly.config_tile_threads(tuned_cfg) in Molly.AUTOTUNE_TILE_THREAD_CANDIDATES
             @test length(Molly.TILE_LAUNCH_AUTOTUNE_CACHE) == 1
 
+            # The work-group of the search over all pairs is tuned even when the tree
+            #   search would be tried first, as the faster of the two is used, but not when
+            #   the tree search is set with the environment variable
+            buffers_tune = Molly.init_buffers!(sys, 1)
+            Molly.autotune_prepare_common_state!(buffers_tune, sys, n_atoms)
+            withenv("MOLLY_TILE_TREE_MIN_BLOCKS" => nothing) do
+                @test Molly.autotune_tile_threads!(buffers_tune, sys, n_atoms) in
+                                                Molly.AUTOTUNE_TILE_THREAD_CANDIDATES
+            end
+            withenv("MOLLY_TILE_TREE_MIN_BLOCKS" => "1") do
+                @test isnothing(Molly.autotune_tile_threads!(buffers_tune, sys, n_atoms))
+            end
+
             # Test environment variable overrides
             ENV["MOLLY_TILE_FORCE_BLOCK_Y"] = "1"
             ENV["MOLLY_TILE_ENERGY_BLOCK_Y"] = "1"
