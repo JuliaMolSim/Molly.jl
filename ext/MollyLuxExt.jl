@@ -1346,13 +1346,11 @@ function nl_to_csr_device(neighbors, n_atoms::Int, ka_backend)
     copyto!(pairs, src)                                          # device pair list (valid prefix)
     deg = KernelAbstractions.zeros(ka_backend, Int32, n_atoms)
     csr_degree_kernel!(ka_backend, 256)(deg, pairs; ndrange = npairs)
-    KernelAbstractions.synchronize(ka_backend)
     off_d = KernelAbstractions.zeros(ka_backend, Int32, n_atoms + 1)
     @views off_d[2:end] .= cumsum(deg)                          # off[a+1] = Σ_{b≤a} deg[b]
     cur   = copy(@view off_d[1:n_atoms])                        # cursor per atom, starts at its offset
     idx_d = KernelAbstractions.allocate(ka_backend, Int32, 2 * npairs)
     csr_scatter_kernel!(ka_backend, 256)(idx_d, cur, pairs; ndrange = npairs)
-    KernelAbstractions.synchronize(ka_backend)
     return off_d, idx_d
 end
 
@@ -1528,7 +1526,6 @@ function Molly.compute_aevs_ka(
             )
         end
     end
-    KernelAbstractions.synchronize(ka_backend)
     return aevs
 end
 

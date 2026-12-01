@@ -187,7 +187,7 @@ Modern GPUs can run simulations of over 100,000 atoms, [as seen in the examples]
 Metal/Apple Silicon devices can only run with 32 bit precision, so be sure to use `Float32` in this case.
 The GPU code of Molly is written with [KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl), so the same kernels run on all of these backends, though backends other than CUDA are less well-tested with Molly.
 The tiled neighbor finder [`GPUNeighborFinder`](@ref) is used by default when setting up a system from a file on GPUs that support its kernels.
-This includes NVIDIA and AMD GPUs, Intel GPUs with sub-groups of 32 work-items and Apple GPUs with Metal 4.1 or later, and `Molly.supports_tiled_kernels(backend)` returns whether a backend supports them.
+This includes NVIDIA and AMD GPUs, Intel GPUs with sub-groups of 32 work-items and Apple GPUs with Metal 3.2 or later, and `Molly.supports_tiled_kernels(backend)` returns whether a backend supports them.
 On other GPUs the `O(N)` cell list [`GPUCellListNeighborFinder`](@ref) is used instead, and it can also be chosen with `neighbor_finder_type=GPUCellListNeighborFinder`.
 
 Simulation setup is similar to above, but with the coordinates, velocities and atoms moved to the GPU.
@@ -224,7 +224,8 @@ simulate!(sys, simulator, 1_000)
 ```
 To use another GPU package, just swap out `CUDA` for your desired package and `CuArray` for your desired array type.
 The device to run on can be changed with `device!`, e.g. `device!(1)`.
-On CUDA a few extra optimizations are used: the pairwise kernels are compiled with fast math for `Float32`, see [Fast math](@ref), and the specific and general interactions run on a second stream at the same time as the pairwise interactions.
+On CUDA and AMD GPUs a few extra optimizations are used: the pairwise kernels are compiled with fast math for `Float32`, see [Fast math](@ref), and the specific and general interactions run on a second stream at the same time as the pairwise interactions.
+On AMD GPUs with 64-wide wavefronts the tiled pairwise kernels of [`GPUNeighborFinder`](@ref) process each tile with a whole wavefront.
 
 The number of GPU threads used for the GPU kernels can be tuned with the environmental variables `MOLLY_GPUNTHREADS_PAIRWISE`, `MOLLY_GPUNTHREADS_SPECIFIC`, `MOLLY_GPUNTHREADS_DISTANCENF`, `MOLLY_GPUNTHREADS_CELLLIST`, `MOLLY_GPUNTHREADS_COPY`, `MOLLY_GPUNTHREADS_IMPLICIT` and `MOLLY_GPUTILES_IMPLICIT`.
 In general these should only be changed if GPU memory errors occur on smaller GPUs.
@@ -739,6 +740,7 @@ Molly has the [`ReplicaSystem`](@ref) struct and simulators such as [`ReplicaExc
 On CPU these are run in parallel by dividing up the number of available threads.
 On GPU each device is driven by its own worker process from Distributed.jl, so add one worker per GPU with `addprocs` and load Molly and the GPU package on the workers with `@everywhere` before calling [`simulate!`](@ref).
 All visible devices are used by default, and the `gpu_devices` keyword argument selects others, e.g. `gpu_devices=collect(CUDA.devices())[1:1]` with one worker.
+Windowed TSS ([`TSSState`](@ref) and [`TSSSimulation`](@ref)) uses the same arrangement, dealing the replicas of a cycle out between the workers; see the [Free energy calculation](@ref) section.
 For example, to run temperature REMD on a protein with 4 replicas and attempt exchanges every 2.5 ps:
 ```julia
 using Molly

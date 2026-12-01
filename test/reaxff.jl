@@ -519,3 +519,35 @@
         end
     end
 end
+
+@testset "ReaxFF QEq failure" begin
+    # A charge equilibration that does not converge throws, and leaves the charges as they
+    #   were before it, also on the GPU where they are restored by device work
+    data_dir = normpath(@__DIR__, "..", "data")
+    for array_type in array_list
+        reaxff = ReaxFF(
+            force_field_file=joinpath(data_dir, "ReaxFF", "force_fields",
+                                      "Monti_2013_CHONSMgPNaCuCl.ff"),
+            float_type=Float64,
+            array_type=array_type,
+        )
+        sys = System(
+            joinpath(data_dir, "ReaxFF", "data", "crambin.pdb"),
+            reaxff;
+            boundary=CubicBoundary(5.3004u"nm"),
+            array_type=array_type,
+            eem_float_type=Float64,
+            eem_tolerance=1e-12,
+            eem_max_iterations=1,
+            velocities=nothing,
+            units=true,
+        )
+        eem = sys.general_inters[1]
+        @test eem isa ElectronegativityEqualizationMethod
+        charges = Molly.from_device(charge.(sys.atoms))
+        @test_throws ErrorException forces(sys)
+        @test Molly.from_device(eem.state.q) == Molly.from_device(eem.state.q_backup)
+        # The charges of the atoms are not changed by the failed equilibration
+        @test Molly.from_device(charge.(sys.atoms)) == charges
+    end
+end

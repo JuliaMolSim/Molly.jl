@@ -2440,7 +2440,6 @@ function bonds!(
         bond_dist_cutoff_sq,
         inter.smoothness_correction,
     )
-    synchronize(backend)
 
     Δ′ = inter.state.Δ         # uncorrected overcoordination
     Δ′_boc = inter.state.Δ_boc     # second uncorrected overcoordination
@@ -2651,10 +2650,6 @@ function lone_pairs!(
         S_dE_dΔ,
         atom_energies,
     )
-
-    if backend isa KernelAbstractions.CPU
-        synchronize(backend)
-    end
 
     if is_gpu_backend(backend)
         accumulate_reaxff_energy!(inter, (atom_energies,), (3,), backend)
@@ -3468,10 +3463,6 @@ function valence_angles!(
             reaxff_chunk(backend, length(nbrs), n_threads),
             length(nbrs),
         )
-
-        if backend isa KernelAbstractions.CPU
-            synchronize(backend)
-        end
     end
 
     n_valid_angles = scalar_getindex(inter.state.n_valid_angles, 1)
@@ -3500,9 +3491,6 @@ function valence_angles!(
             length(nbrs),
         )
 
-        if backend isa KernelAbstractions.CPU
-            synchronize(backend)
-        end
         n_valid_angles = scalar_getindex(inter.state.n_valid_angles, 1)
     end
 
@@ -4092,10 +4080,6 @@ function torsions!(
             reaxff_chunk(backend, length(nbrs), n_threads),
             length(nbrs),
         )
-
-        if backend isa KernelAbstractions.CPU
-            synchronize(backend)
-        end
     end
 
     n_valid_torsions = scalar_getindex(inter.state.n_valid_torsions, 1)
@@ -4123,10 +4107,6 @@ function torsions!(
             length(nbrs),
         )
 
-        if backend isa KernelAbstractions.CPU
-            synchronize(backend)
-        end
-        
         n_valid_torsions = scalar_getindex(inter.state.n_valid_torsions, 1)
     end
 
@@ -4690,10 +4670,6 @@ function hydrogen_bonds!(
             reaxff_chunk(backend, length(far_nbrs), n_threads),
             length(far_nbrs),
         )
-
-        if backend isa KernelAbstractions.CPU
-            synchronize(backend)
-        end
     end
 
     n_valid_hbonds = scalar_getindex(inter.state.n_valid_hbonds, 1)
@@ -4728,10 +4704,6 @@ function hydrogen_bonds!(
             length(far_nbrs),
         )
 
-        if backend isa KernelAbstractions.CPU
-            synchronize(backend)
-        end
-
         n_valid_hbonds = scalar_getindex(inter.state.n_valid_hbonds, 1)
     end
 
@@ -4757,10 +4729,6 @@ function hydrogen_bonds!(
             n_valid_hbonds;
             reaxff_chunked_launch(backend, n_valid_hbonds, n_threads)...
         )
-
-        if backend isa KernelAbstractions.CPU
-            synchronize(backend)
-        end
     end
 
     if is_gpu_backend(backend)
@@ -4931,10 +4899,6 @@ function non_bonded!(
     fill!(vdW_energies, zero(T))
     fill!(coulomb_energies, zero(T))
 
-    if backend isa KernelAbstractions.CPU
-        synchronize(backend)
-    end
-
     launch_item_kernel!(
         non_bonded_kernel,
         backend,
@@ -4957,10 +4921,6 @@ function non_bonded!(
         reaxff_chunk(backend, length(far_nbrs), n_threads),
         length(far_nbrs),
     )
-
-    if backend isa KernelAbstractions.CPU
-        synchronize(backend)
-    end
 
     if is_gpu_backend(backend)
         accumulate_reaxff_energy!(inter, (vdW_energies, coulomb_energies), (10, 11), backend)
@@ -5341,7 +5301,6 @@ function enzyme_forces_and_energy(sys, inter::ReaxFF, eem::ElectronegativityEqua
         eem.η, eem.χ, eem.state.mχ, eem.type_ids;
         ndrange=eem.n_atoms,
     )
-    synchronize(backend)
 
     fill!(eem.state.q, sum(eem.state.q) / eem.n_atoms)
     eem.state.history_count = 0

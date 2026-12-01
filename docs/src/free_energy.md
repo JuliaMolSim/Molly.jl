@@ -1590,6 +1590,62 @@ The reference distribution over rungs is called $\gamma$. It sets the asymptotic
 
 TSS can also forget early history. With [`Molly.TSSHistoryForgetting`](@ref) and its `alpha` and `n_epochs` keyword arguments, estimator history before approximately $\alpha \cdot t$ is dropped at TSS iteration $t$. Retained history is grouped into logarithmically spaced epochs. Those epochs are used both to remove old data and to compute jackknife uncertainty estimates without storing every individual sample.
 
+### Running the replicas
+
+A [`TSSSimulation`](@ref) runs one or more physical replicas. They share the window estimators and are advanced one cycle at a time. The `replica_parallel` keyword argument of [`simulate!`](@ref) chooses how a cycle is run:
+
+| `replica_parallel` | What it does | Use it when |
+| --- | --- | --- |
+| `:serial` | The replicas run one after another. | Running on one GPU, or on CPU with one replica. |
+| `:threads` | Each replica gets its own CPU thread. | Running on CPU with several replicas. |
+| `:distributed` | Each GPU gets a worker process from Distributed.jl, and the replicas of a cycle are dealt out between them. | Running on several GPUs. |
+| `:auto` (the default) | Picks `:distributed` when worker processes are available, `:threads` for several CPU replicas, and `:serial` otherwise. | |
+
+With a single GPU there is nothing to distribute, so `:serial` is the only option. With several GPUs the question is whether the run is long enough to repay the setup, because a distributed run spends about a minute starting its workers before it samples anything. From the benchmark below, `:distributed` is worth it above roughly 25,000 atoms and buys about a factor of two at production sizes; below that `:serial` finishes first. Longer runs move that line to smaller systems, since the startup is paid once however long the run is.
+
+### Setting up a distributed run
+
+Start one worker process per GPU before calling [`simulate!`](@ref), load Molly and the GPU package on them, and build the [`TSSState`](@ref) with `build_λ_systems = false`:
+
+```julia
+using Distributed
+
+N_GPUS = 2
+
+# One worker per GPU, each started with only its own device visible
+for gpu_id in 0:(N_GPUS - 1)
+    addprocs(1; exeflags = "--project=$(Base.active_project())",
+             env = ["CUDA_VISIBLE_DEVICES" => string(gpu_id)])
+end
+@everywhere using Molly, CUDA, LinearAlgebra
+
+# One BLAS thread everywhere, on the host and on the workers
+@everywhere BLAS.set_num_threads(1)
+
+tss_state = TSSState(thermo_states; graph = tss_graph, build_λ_systems = false)
+tss_sim = TSSSimulation(tss_state; n_md_steps = 500, n_cycles = 1000, n_replicas = 4)
+
+# Each worker sees a single GPU, which is its own local device 0
+simulate!(tss_sim; replica_parallel = :distributed, gpu_devices = zeros(Int, N_GPUS))
+```
+
+A couple of important things to note for performance:
+
+- **assign `CUDA_VISIBLE_DEVICES` when each worker starts.** A worker that can see every card may claim one it was never assigned and hold onto it for the rest of the run. Starting it with a single device makes that impossible. On each process the GPU id will be 0, which is why `gpu_devices` is all zeros.
+- **`build_λ_systems = false`.** The λ systems, one per thermodynamic state, are most of the memory of a TSS run, and in a distributed run only the workers need them. This keeps memory off the main process, but only use it for distributed runs.
+- **`BLAS.set_num_threads(1)`.** Julia starts dozens of BLAS threads by default. The estimator update is tiny, however each call wakes all of them and starves the thread that launches the GPU kernels, making the GPU wait for it. Not setting it to one can cause a slow down of 4.5x on a compute node on a cluster.
+
+!!! warning "PMF deconvolution not (yet) supported on multi GPU"
+
+    PMF deconvolution is not supported with `:distributed`. This is work in progress, so for now recommended to use `:serial` for any PMF deconvolution TSS.
+
+
+### Scaling with system size
+
+The figure below benchmarks the two paths on Lennard-Jones liquid boxes of 11,000 to 203,000 atoms using either 1 RTX 5090 (:serial) or two RTX 5090s (:distributed), with the TSS protocol held fixed so that cost is a function of box size alone. The first three panels are the cost of one MD step, the cost of one cycle and the ratio of the two; the fourth is what a run costs end to end, trajectory produced against wall clock with setup included. The crossover in that fourth panel is the practical result: below about 25,000 atoms the serial run finishes first, because the distributed path spends about a minute starting its workers before it samples anything, and above it the distributed path wins by a factor of 1.8 to 2.7, which is 37 min against 73 at the largest box. The startup is paid once, so a longer run than the 150 cycles benchmarked here moves the crossover to smaller systems.
+
+![TSS scaling on Lennard-Jones liquid boxes](images/tss_lj_scaling.png)
+
 ### Alanine dipeptide PMF
 
 The full script is `scripts/tss_dipeptide.jl`:

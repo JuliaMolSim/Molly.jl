@@ -15,8 +15,9 @@ const GPUArraysCore = GPUArrays.GPUArraysCore
 function __init__()
     # On Julia 1.11 the LLVM Attributor that Enzyme runs before differentiating marks the
     #   pointer arguments of calls that are not inlined in GPU kernels as readnone, so the
-    #   gradient through the call is silently dropped. Later versions do not run it.
-    @static if v"1.11" <= VERSION < v"1.12"
+    #   gradient through the call is silently dropped. On Julia 1.10 it overflows the stack
+    #   on the ReaxFF gradient. Later versions do not run it.
+    @static if VERSION < v"1.12"
         Enzyme.Compiler.RunAttributor[] = false
     end
     return nothing
@@ -372,13 +373,13 @@ function EnzymeRules.reverse(config::RevConfig, func::Const{typeof(Molly.pairwis
                              velocities::Annotation, boundary::Annotation, neighbors::Const,
                              energy_units::Const{typeof(NoUnits)}, n_atoms::Const,
                              pis_nonl::Annotation{<:Tuple}, pis_nl::Annotation{<:Tuple},
-                             step_n::Const, th::Const{Val{TH}}, nt::Const{<:Val},
-                             use_vel::Const{Val{false}}, grad_safe::Const{<:Val}) where TH
+                             step_n::Const, th::Const{Val{TH}}, nt::Const{Val{NT}},
+                             use_vel::Const{Val{false}}, grad_safe::Const{<:Val}) where {TH, NT}
     seed = dret.val
     cs, as, vels, bnd = coords.val, atoms.val, velocities.val, boundary.val
     dcoords, datoms = whole_shadow(coords), whole_shadow(atoms)
     BA = cpu_annotation_type(boundary)
-    n_chunks = Threads.nthreads()
+    n_chunks = min(NT, Threads.nthreads())
     chunked = (n_chunks > 1) && !(isnothing(dcoords) && isnothing(datoms))
     if chunked
         dcoords_chunks, datoms_chunks = cpu_pairwise_chunks(cs, as, n_chunks)
