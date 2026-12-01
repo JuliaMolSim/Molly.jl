@@ -314,9 +314,9 @@ function cached_kernel_function(backend, f::F, args::Tuple,
 end
 
 # Compile a KernelInterface kernel and launch it with `numgroups` work-groups of
-#   `workgroupsize` work-items
-function launch_tile_kernel!(backend, f::F, args...; numgroups, workgroupsize,
-                             options=(;)) where F
+#   `workgroupsize` work-items, specialised on the arguments as `launch_kernel!` is
+function launch_tile_kernel!(backend, f::F, args::Vararg{Any, N}; numgroups, workgroupsize,
+                             options=(;)) where {F, N}
     kernel = tile_kernel(backend, f, args, options)
     kernel(args...; numgroups=numgroups, workgroupsize=workgroupsize)
     return nothing
@@ -2405,28 +2405,22 @@ end
 end
 
 #=
-For the periodic boundaries, the displacements of the pairs of a tile can be found by
-subtracting the coordinates of atom i from those of atom j once the image of atom i
-closest to a reference point is taken, rather than by finding the minimum image of each
-pair, which takes several times as many instructions as the subtraction. With the
-reference point the first atom of block j, this gives the minimum image of every pair
-within the cutoff if the other atoms of block j are within `d` of it, with `d` plus the
-cutoff less than half the shortest side of the box. The nearer image of a pair beyond the
-cutoff can be missed, but the image used is then beyond the cutoff too.
-For a TriclinicBoundary the sides are the diagonal components of the basis vectors and
-the image of atom i is found one basis vector at a time, see `image_closest`. A
-displacement shorter than half the shortest of these sides has every component smaller
-than half the matching side, so it is the image that this finds and no other image is as
-short. An image of the displacement from the reference point to atom i that gives a pair
-within the cutoff is shorter than `d` plus the cutoff, so it is the one used.
+The displacements of the pairs of a tile can be found by subtracting the coordinates of
+atom i from those of atom j once the image of atom i closest to a reference point is
+taken, rather than by finding the minimum image of each pair, which takes several times as
+many instructions as the subtraction. With the reference point the first atom of block j,
+this gives the minimum image of every pair within the cutoff if the other atoms of block j
+are within `d` of it, with `d` plus the cutoff less than half the width `single_image_width`
+of the box. The nearer image of a pair beyond the cutoff can be missed, but the image used
+is then beyond the cutoff too.
 Returns whether this holds for the segment, `coords_j` being the atom of block j of this
 lane and `ref_j` the first one, and the image of atom i to use if so.
 The other boundaries use the minimum image of each pair.
 Called by every work-item of the segment, of a sub-group of width `W`.
 =#
-const SingleImageBoundary = Union{CubicBoundary, RectangularBoundary, TriclinicBoundary}
-
-@inline function tile_single_image(coords_i, coords_j, ref_j, boundary::SingleImageBoundary,
+@inline function tile_single_image(coords_i, coords_j, ref_j,
+                                   boundary::Union{CubicBoundary, RectangularBoundary,
+                                                   TriclinicBoundary{3}},
                                    ::Val{r_cut2}, ::Val{W}) where {r_cut2, W}
     return tile_single_image(coords_i, coords_j, ref_j, boundary, sqrt(r_cut2), Val(W))
 end
@@ -2435,7 +2429,9 @@ end
 # With `paired`, see "Tiles of 64 work-items", both segments of the sub-group hold the atoms
 #   of block j, so a vote over the sub-group gives the result rather than a reduction over
 #   the segment, and the result is uniform over the sub-group
-@inline function tile_single_image(coords_i, coords_j, ref_j, boundary::SingleImageBoundary,
+@inline function tile_single_image(coords_i, coords_j, ref_j,
+                                   boundary::Union{CubicBoundary, RectangularBoundary,
+                                                   TriclinicBoundary{3}},
                                    r_cut, ::Val{W}, ::Val{paired}=Val(false)) where {W, paired}
     d2 = ustrip(sum(abs2, coords_j - ref_j))
     if !paired
@@ -2445,10 +2441,7 @@ end
             offset >>= Int32(1)
         end
     end
-    # A plain comparison rather than `minimum`, which handles NaN and signed zeros with
-    #   several instructions per element on every tile
-    min_side = reduce((a, b) -> ifelse(a < b, a, b), box_sides(boundary))
-    max_d = min_side / 2 - r_cut
+    max_d = single_image_width(boundary) / 2 - r_cut
     valid = max_d > zero(max_d) && d2 < ustrip(max_d^2)
     if paired
         valid = KI.sub_group_all(valid)
@@ -2459,27 +2452,55 @@ end
 @inline tile_single_image(coords_i, coords_j, ref_j, boundary, r_cut, ::Val,
                           ::Val=Val(false)) = (false, coords_i)
 
+#=
+A width of the box such that `image_closest` gives the minimum image of a point closer than
+half of it to the reference point, and no two images of a point are closer than it.
+For a rectangular box this is the shortest side.
+For a triclinic box, with `a` along x and `b` in the xy plane, it is the smallest of the
+diagonal elements `a_x`, `b_y` and `c_z`. The method of `vector` takes off the multiple of
+`c` that brings z within half of `c_z`, then that of `b` for y and that of `a` for x, so
+if the displacement to an image has each component within half of the matching diagonal
+element, that image is the one found. A lattice vector `k1 * a + k2 * b + k3 * c` is at least
+`c_z` long if `k3` is not zero, as only `c` has a z component, likewise at least `b_y`
+long if `k3` is zero and `k2` is not, and otherwise at least `a_x` long, so no lattice
+vector is shorter than the smallest element.
+A plain comparison is used rather than `minimum`, which handles NaN and signed zeros with
+several instructions per element on every tile.
+=#
+@inline function single_image_width(boundary::Union{CubicBoundary, RectangularBoundary})
+    return reduce((a, b) -> ifelse(a < b, a, b), boundary.side_lengths)
+end
+
+@inline function single_image_width(boundary::TriclinicBoundary{3})
+    a, b, c = boundary.basis_vectors
+    return ifelse(a[1] < b[2], ifelse(a[1] < c[3], a[1], c[3]), ifelse(b[2] < c[3], b[2], c[3]))
+end
+
 # The image of `c` closest to `p` in a rectangular box, which is `c` unless they are more
 #   than half a box side apart in a dimension
 @inline function image_closest(c, p, boundary::Union{CubicBoundary, RectangularBoundary})
     return image_closest_1D.(c, p, boundary.side_lengths)
 end
 
+# The image of `c` that `vector(p, c, boundary)` finds in a triclinic box, see
+#   `single_image_width`, as `c` minus a lattice vector so that `c` is unchanged when it
+#   is the image found
+@inline function image_closest(c, p, boundary::TriclinicBoundary{3, T}) where T
+    bv_a, bv_b, bv_c = boundary.basis_vectors
+    rs = boundary.reciprocal_size
+    dx, dy, dz = c - p
+    n3 = floor(dz * rs[3] + T(0.5))
+    dx, dy = dx - bv_c[1] * n3, dy - bv_c[2] * n3
+    n2 = floor(dy * rs[2] + T(0.5))
+    dx -= bv_b[1] * n2
+    n1 = floor(dx * rs[1] + T(0.5))
+    return c - bv_c * n3 - bv_b * n2 - bv_a * n1
+end
+
 @inline function image_closest_1D(c, p, side_length)
     v = c - p
     half_sl = side_length / 2
     return ifelse(v > half_sl, c - side_length, ifelse(v < -half_sl, c + side_length, c))
-end
-
-# In a triclinic box the basis vectors are removed from z to x, as c changes all the
-#   components, b changes x and y and a only changes x. Each component of the image is
-#   then within half the matching diagonal component of the basis vectors of `p`.
-@inline function image_closest(c, p, boundary::TriclinicBoundary{3, T}) where T
-    bv, rs = boundary.basis_vectors, boundary.reciprocal_size
-    c_im = c - bv[3] * floor((c[3] - p[3]) * rs[3] + T(0.5))
-    c_im -= bv[2] * floor((c_im[2] - p[2]) * rs[2] + T(0.5))
-    c_im -= bv[1] * floor((c_im[1] - p[1]) * rs[1] + T(0.5))
-    return c_im
 end
 
 # This lane holds the `lane`-th atom of block j, so a hit against the m-th atom of block i

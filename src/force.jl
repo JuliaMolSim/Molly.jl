@@ -1033,7 +1033,8 @@ end
 function pairwise_forces_loop!(fs_nounits, fs_chunks, vir_nounits, vir_chunks, atoms, coords,
                                velocities, boundary, neighbors, force_units, n_atoms,
                                pairwise_inters_nonl, pairwise_inters_nl, step_n, ::Val{1},
-                               ::Val{needs_vir}, ::Val{use_vel}, ::Val) where {needs_vir, use_vel}
+                               ::Val{needs_vir}, ::Val{use_vel},
+                               ::Val{grad_safe}) where {needs_vir, use_vel, grad_safe}
     @inbounds if length(pairwise_inters_nonl) > 0
         sqdist_cutoff = max_zero_beyond(pairwise_inters_nonl)
         for i in 1:n_atoms
@@ -1068,6 +1069,12 @@ function pairwise_forces_loop!(fs_nounits, fs_chunks, vir_nounits, vir_chunks, a
                   "use_neighbors=false")
         end
         sqdist_cutoff = max_zero_beyond(pairwise_inters_nl)
+        if !grad_safe
+            pairwise_forces_nl_chunks!(fs_nounits, vir_nounits, atoms, coords, velocities,
+                            boundary, force_units, neighbors, pairwise_inters_nl, step_n, 1,
+                            length(neighbors), sqdist_cutoff, Val(needs_vir), Val(use_vel))
+            return fs_nounits
+        end
         for ni in eachindex(neighbors)
             i, j, special = neighbors[ni]
             coord_i = coords[i]
@@ -1154,7 +1161,7 @@ function pairwise_forces_loop!(fs_nounits, fs_chunks, vir_nounits, vir_chunks, a
                         block_start = Threads.atomic_add!(next_block_start, block_size)
                         block_start > n_neighbors && break
                         block_stop = min(block_start + block_size - 1, n_neighbors)
-                        pairwise_forces_nl_block!(fs_chunk, vir_chunk, atoms, coords, velocities, boundary,
+                        pairwise_forces_nl_chunks!(fs_chunk, vir_chunk, atoms, coords, velocities, boundary,
                                         force_units, neighbors, pairwise_inters_nl, step_n, block_start,
                                         block_stop, sqdist_cutoff_nl, Val(needs_vir), Val(use_vel))
                     end
@@ -1220,6 +1227,77 @@ end
         if needs_vir
             v = dr * transpose(f)
             vir_block += ustrip.(v)
+        end
+    end
+    if needs_vir
+        vir_chunk .+= vir_block
+    end
+    return nothing
+end
+
+# The number of pairs that `pairwise_forces_nl_chunks!` finds the displacements of at once
+const pair_chunk_size = 32
+
+#=
+As `pairwise_forces_nl_block!`, giving the same result, but finding the displacements of a
+chunk of pairs before their forces. The minimum image, particularly in a triclinic box, is a
+chain of dependent instructions, which the force calculation of a pair has to wait for when
+the two are interleaved, whereas the displacements of different pairs are independent and
+the CPU can find them in parallel. Finding the displacement of the next pair during the
+force calculation of the current one does not work since the compiler moves it back
+after the force calculation.
+The pairs within the cutoff are kept in a buffer, so the loop over the forces does not
+branch on the cutoff.
+`pairwise_forces_nl_block!` is kept for `grad_safe` systems, as Enzyme differentiates it,
+and is used for displacements that can not be stored in an `MVector`, such as those with
+uncertainties.
+=#
+@noinline function pairwise_forces_nl_chunks!(fs_chunk, vir_chunk, atoms, coords, velocities,
+                                              boundary, force_units, neighbors,
+                                              pairwise_inters_nl, step_n, block_start,
+                                              block_stop, sqdist_cutoff, ::Val{needs_vir},
+                                              ::Val{use_vel}) where {needs_vir, use_vel}
+    zero_coord = zero(eltype(coords))
+    DR = typeof(vector(zero_coord, zero_coord, boundary))
+    if !isbitstype(DR)
+        return pairwise_forces_nl_block!(fs_chunk, vir_chunk, atoms, coords, velocities,
+                        boundary, force_units, neighbors, pairwise_inters_nl, step_n,
+                        block_start, block_stop, sqdist_cutoff, Val(needs_vir), Val(use_vel))
+    end
+    vir_block = virial_accumulator(vir_chunk, coords)
+    drs = MVector{pair_chunk_size, DR}(undef)
+    chunk_nis = MVector{pair_chunk_size, Int32}(undef)
+    @inbounds for chunk_start in block_start:pair_chunk_size:block_stop
+        chunk_stop = min(chunk_start + pair_chunk_size - 1, block_stop)
+        n_kept = 0
+        for ni in chunk_start:chunk_stop
+            i, j, _ = neighbors[ni]
+            dr = vector(coords[i], coords[j], boundary)
+            # Every pair is written and those within the cutoff are kept, which avoids a
+            #   branch
+            drs[n_kept + 1] = dr
+            chunk_nis[n_kept + 1] = ni - chunk_start
+            n_kept += !skip_pair_cutoff(sqdist_cutoff, sum(abs2, dr))
+        end
+        for k in 1:n_kept
+            i, j, special = neighbors[chunk_start + chunk_nis[k]]
+            dr = drs[k]
+            coord_i = coords[i]
+            coord_j = coords[j]
+            atom_i = atoms[i]
+            atom_j = atoms[j]
+            vel_i = maybe_velocity(velocities, i, Val(use_vel))
+            vel_j = maybe_velocity(velocities, j, Val(use_vel))
+            f = sum_pairwise_forces(pairwise_inters_nl, dr, atom_i, atom_j, force_units,
+                                    special, coord_i, coord_j, boundary, vel_i, vel_j, step_n)
+            f_ustrip = checked_ustrip(f, force_units)
+            fs_chunk[i] -= f_ustrip
+            fs_chunk[j] += f_ustrip
+
+            if needs_vir
+                v = dr * transpose(f)
+                vir_block += ustrip.(v)
+            end
         end
     end
     if needs_vir
