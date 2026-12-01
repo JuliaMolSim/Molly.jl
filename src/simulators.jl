@@ -3419,6 +3419,23 @@ function set_gpu_device!(gpu_id, ::Val{false})
     return nothing
 end
 
+check_gpu_device(gpu_id, ::Val{false}) = nothing
+
+# gpu_devices is chosen on the host but used on a worker, and a worker only sees the devices its
+# process was started with. Checked here so the failure names the worker and what it can see,
+# rather than surfacing as the backend's "invalid device ordinal" from inside the setup call
+function check_gpu_device(gpu_id, uses_gpu::Val{true})
+    devices = get_gpu_devices(uses_gpu)
+    if gpu_id isa Integer ? (0 <= gpu_id < length(devices)) : (gpu_id in devices)
+        return nothing
+    end
+    throw(ArgumentError("worker $(myid()) was told to use GPU $(gpu_id) but can see only " *
+            "$(length(devices)) of them, $(devices); if each worker was started with its own " *
+            "CUDA_VISIBLE_DEVICES then every worker's single device is its local index 0, so " *
+            "gpu_devices should be zeros(Int, n_workers), and if the workers see every device " *
+            "then gpu_devices names them globally, one per worker"))
+end
+
 # The replica system whose state systems the workers hold, so that later `simulate_remd!` calls
 # on it (or on the system it returns, which shares its partition) only send coordinates
 const remd_workers_key = Ref{Any}(nothing)

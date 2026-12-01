@@ -985,6 +985,18 @@ end
 neighbor_finder_masks(nf, ::Integer) = neighbor_finder_masks(nf)
 
 #=
+    neighbor_finder_pairs(nf, n_atoms)
+
+The excluded and the special pairs of a neighbor finder, each `(i, j)` with `i < j`.
+=#
+neighbor_finder_pairs(::Nothing, ::Integer) = (Tuple{Int32, Int32}[], Tuple{Int32, Int32}[])
+
+function neighbor_finder_pairs(nf, n_atoms::Integer)
+    isnothing(nf.eligible) && return neighbor_finder_pairs(nothing, n_atoms)
+    return ineligible_pairs(from_device(nf.eligible)), true_pairs(from_device(nf.special))
+end
+
+#=
     update_sparse_pairs!(nf, excluded_pairs, special_pairs)
 
 Replace the existing exception lists in a [`GPUNeighborFinder`](@ref) with new ones.
