@@ -1650,14 +1650,14 @@ function gpu_forces_concurrent!(fs,
         end
         side_work_finish!(side)
         if length(pis_nl) > 0
-            finish_pairwise_forces_gpu!(buffers, sys, pis_nl, neighbors, Val(needs_vir),
-                                        step_n)
+            finish_pairwise_force_units_gpu!(fs, buffers, sys, pis_nl, neighbors,
+                                             Val(needs_vir), step_n, Val(accumulate))
+        else
+            apply_force_units_gpu!(fs, buffers.fs_mat, sys.force_units, Val(D), Val(T),
+                                   Val(accumulate))
         end
         return nothing
     end
-
-    apply_force_units_gpu!(fs, buffers.fs_mat, sys.force_units, Val(D), Val(T),
-                           Val(accumulate))
 
     if needs_vir
         fold_virial_slots!(buffers.virial_nounits, buffers.virial_slots)

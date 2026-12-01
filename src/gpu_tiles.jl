@@ -1389,14 +1389,15 @@ function tiled_pairwise_forces!(buffers, sys, pairwise_inters, ::Val{needs_vir},
 end
 
 # If the check failed the kernel launched before it did nothing, and it is launched again
+# Without `reverse` the forces are left in `buffers.fs_mat_reordered`
 function finish_tiled_pairwise_forces!(buffers, sys, pairwise_inters, ::Val{needs_vir},
-                                       step_n) where needs_vir
+                                       step_n, reverse::Bool=true) where needs_vir
     nf = tiled_neighbor_finder(sys)
     r_cut2 = kernel_pair_cutoff_2(sys, pairwise_inters)
     launch_kernel! = () -> launch_force_kernel!(buffers, sys, pairwise_inters, r_cut2,
                                                 Val(needs_vir), step_n)
     finish_tile_check!(launch_kernel!, buffers, sys, nf, pairwise_inters, step_n, true)
-    reverse_reorder_forces_gpu!(buffers, sys)
+    reverse && reverse_reorder_forces_gpu!(buffers, sys)
     return buffers
 end
 
@@ -1445,6 +1446,15 @@ function finish_pairwise_forces_gpu!(buffers, sys::System{D, <:AbstractGPUArray}
                                      step_n) where {D, needs_vir}
     return finish_tiled_pairwise_forces!(buffers, sys, pairwise_inters, Val(needs_vir),
                                          step_n)
+end
+
+# The tiled forces are reordered back and added to the others as their units are applied
+function finish_pairwise_force_units_gpu!(fs, buffers, sys::System{D, <:AbstractGPUArray},
+                                          pairwise_inters, ::Nothing, ::Val{needs_vir},
+                                          step_n, accumulate::Val) where {D, needs_vir}
+    finish_tiled_pairwise_forces!(buffers, sys, pairwise_inters, Val(needs_vir), step_n,
+                                  false)
+    return reverse_reorder_force_units_gpu!(fs, buffers, sys, accumulate)
 end
 
 function pairwise_pe_loop_gpu!(pe_vec_nounits, buffers, sys::System{<:Any, <:AbstractGPUArray},
@@ -1900,6 +1910,18 @@ function reverse_reorder_forces_gpu!(buffers, sys::System{D}) where D
     launch_kernel!(reverse_reorder_forces_kernel!(backend, 256),
         buffers.fs_mat, buffers.fs_mat_reordered, buffers.morton_seq, Val(D); ndrange=N)
     return nothing
+end
+
+# `reverse_reorder_forces_gpu!` followed by `apply_force_units_gpu!` from `buffers.fs_mat`
+#   to `fs` as one kernel, which saves a launch
+function reverse_reorder_force_units_gpu!(fs, buffers, sys::System{D, <:Any, T},
+                                          ::Val{accumulate}) where {D, T, accumulate}
+    N = length(sys)
+    backend = get_backend(sys.coords)
+    launch_kernel!(reverse_reorder_force_units_kernel!(backend, 256), fs, buffers.fs_mat,
+                   buffers.fs_mat_reordered, buffers.morton_seq, Val(sys.force_units),
+                   Val(D), Val(T), Val(accumulate); ndrange=N)
+    return fs
 end
 
 #=
