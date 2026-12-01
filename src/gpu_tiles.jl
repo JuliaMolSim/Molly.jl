@@ -2635,7 +2635,7 @@ the inner mask bits of its iterations.
                         atoms_i, vel_i, ::Type{A}, shuf_syms, ::Val{uses_vel}, inters_tuple,
                         boundary, step_n, ::Val{r_cut2}, r_inner2, ::Val{force_units},
                         ::Val{needs_vir}, ::Val{D}, ::Type{T},
-                        ::Val{W} half,
+                        ::Val{W}, half,
                         ::Val{paired}) where {refresh_inner, has_exceptions, single_image, A,
                                          uses_vel, r_cut2, force_units, needs_vir, D, T, W,paired}
     a = Int32(1)
@@ -2710,7 +2710,7 @@ end
         return refresh_inner ? tile_pair_forces(Val(true) , Val(false), args...) :
                                tile_pair_forces(Val(false), Val(false), args...)
     end
-
+end
 #=
 With `paired`, the iteration of the loop over the pairs of a full tile of the segment
 `half`, from the first iteration `m` of the pass, and the mask of the iterations after it
