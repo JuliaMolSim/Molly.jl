@@ -453,6 +453,32 @@ function tile_threads(sys)
 end
 
 #=
+The boundary given to the tiled kernels.
+A TriclinicBoundary with exact images is replaced by the same box with approximate images
+when the cutoff of the neighbor finder is less than half of `single_image_width`. The
+kernels only use the displacements of pairs within that cutoff. Such a displacement has
+every component smaller than half the matching diagonal element of the basis vectors, so
+it is the image that the approximate method of `vector` finds, and a pair beyond the cutoff
+in every image is given an image that is beyond the cutoff too. The results are then the
+same, without the search over 27 images for each pair, which made the force kernel about
+3 times slower.
+With a larger cutoff, which is reported as an issue when the system is set up, the exact
+images are kept.
+=#
+tile_boundary(sys) = tile_boundary(sys.boundary, sys.neighbor_finder.dist_cutoff)
+tile_boundary(boundary, dist_cutoff) = boundary
+
+function tile_boundary(b::TriclinicBoundary{3, T, C, false, I}, dist_cutoff) where {T, C, I}
+    if dist_cutoff < single_image_width(b) / 2
+        return TriclinicBoundary{3, T, C, true, I}(b.basis_vectors, b.α, b.β, b.γ,
+                        b.reciprocal_size, b.cot_bprojyz_cprojyz, b.cprojxy_x_over_z,
+                        b.cprojxy_y_over_z, b.cot_a_b)
+    else
+        return b
+    end
+end
+
+#=
 Squared distance past which `force_kernel!`/`energy_kernel!` can skip a pair.
 The tile list is built with the neighbor finder's buffered cutoff so that it stays
 valid between rebuilds, but a pair only needs evaluating out to the largest cutoff
@@ -822,7 +848,7 @@ function launch_reorder_check!(buffers, sys, scratch::TileCheckScratch{T}, ref_c
                         buffers.velocities_reordered, sys.coords, sys.velocities,
                         buffers.morton_seq, ref_coords, scratch.result, scratch.block_maxs_1,
                         scratch.block_maxs_2, scratch.counter,
-                        buffers.interacting_tiles_overflow, sys.boundary, F, dist_unit,
+                        buffers.interacting_tiles_overflow, tile_boundary(sys), F, dist_unit,
                         allowance, inner_args, Val(N), Val(T), Val(fused);
                         numgroups=n_groups, workgroupsize=tile_check_group_size)
     if !fused
@@ -1514,7 +1540,7 @@ function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:
     N = length(sys.coords)
     args = (buffers.fs_mat_reordered, buffers.virial_slots, buffers.coords_reordered,
             buffers.velocities_reordered, buffers.atoms_reordered, Val(N), Val(r_cut2),
-            Val(sys.force_units), pairwise_inters, sys.boundary, step_n,
+            Val(sys.force_units), pairwise_inters, tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T), Val(TH),
             Val(D), Val(block_y), Val(W), Val(paired), Val(uses_vel),
             buffers.interacting_tiles_i,
@@ -1559,7 +1585,7 @@ function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
     N = length(sys.coords)
     args = (pe_vec_nounits, buffers.coords_reordered, buffers.velocities_reordered,
             buffers.atoms_reordered, Val(N), Val(r_cut2), Val(sys.energy_units),
-            pairwise_inters, sys.boundary, step_n,
+            pairwise_inters, tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(T), Val(TH), Val(D),
             Val(block_y), Val(W), Val(paired), Val(uses_vel), buffers.interacting_tiles_i,
             buffers.interacting_tiles_j, buffers.interacting_tiles_type,
@@ -1607,7 +1633,7 @@ function prune_interacting_tiles!(buffers, sys, N::Int)
             buffers.interacting_tiles_type, buffers.interacting_tiles_diag,
             buffers.num_interacting_tiles,
             buffers.coords_reordered, Val(N), Val(sys.neighbor_finder.dist_cutoff_2),
-            Val(n_blocks), sys.boundary, tile_exceptions(buffers, sys.neighbor_finder),
+            Val(n_blocks), tile_boundary(sys), tile_exceptions(buffers, sys.neighbor_finder),
             Val(prune_y), tile_sub_group_width(backend);
             numgroups=cld(buffers.num_pairs, prune_y), workgroupsize=TILE_WIDTH * prune_y)
         compact_interacting_tiles!(buffers)
@@ -1883,7 +1909,7 @@ function reorder_system_gpu!(buffers, sys, ::Val{reorder_atoms}) where reorder_a
     backend = get_backend(sys.coords)
     launch_kernel!(reorder_system_kernel!(backend, 256),
         buffers.coords_reordered, buffers.velocities_reordered, buffers.atoms_reordered,
-        sys.coords, sys.velocities, sys.atoms, buffers.morton_seq, sys.boundary,
+        sys.coords, sys.velocities, sys.atoms, buffers.morton_seq, tile_boundary(sys),
         Val(reorder_atoms); ndrange=N)
     return nothing
 end
@@ -2095,7 +2121,8 @@ end
 #   With approximate images these do not depend on the image of each atom. The exact
 #   images are searched one lattice vector away from the coordinates given, which finds
 #   them for coordinates in the triclinic cell but not in the brick, so the coordinates
-#   are then kept as they are.
+#   are then kept as they are. That is only when the cutoff is too long for the kernels
+#   to use approximate images, see `tile_boundary`.
 @inline reordered_coord(c, boundary) = c
 @inline reordered_coord(c, boundary::TriclinicBoundary{<:Any, <:Any, <:Any, true}) =
     morton_coord(c, boundary)

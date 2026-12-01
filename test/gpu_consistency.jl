@@ -487,8 +487,8 @@ end
                                   SVector(-d / 3, sqrt(T(2)) * d / 3, sqrt(T(6)) * d / 3)),
                 TriclinicBoundary(SVector(d, d, d), SVector(acos(T(-1/3)), acos(T(-1/3)),
                                                             acos(T(-1/3)))),
-                # A skewed cell with exact images, which are only found for coordinates
-                #   in the triclinic cell
+                # A skewed cell with exact images, for which the tiled kernels use
+                #   approximate images as the cutoff is short enough, see `tile_boundary`
                 TriclinicBoundary(SVector(T(4.5), zero(T), zero(T)),
                                   SVector(T(4.05), T(4.5), zero(T)),
                                   SVector(T(-3.6), T(3.15), T(4.5)); approx_images=false),
@@ -586,16 +586,24 @@ end
                 if boundary isa TriclinicBoundary
                     B = Molly.box_matrix(boundary)
                     rng = Xoshiro(8)
-                    if boundary isa TriclinicBoundary{<:Any, <:Any, <:Any, true}
-                        # Coordinates moved by lattice vectors give the same forces, since
-                        #   the Morton order and the block bounds wrap them into the box.
-                        #   Exact images are only searched one lattice vector away.
-                        coords_shifted = [c + B * SVector{3, T}(rand(rng, -2:2), rand(rng, -2:2),
-                                                               rand(rng, -2:2)) for c in coords]
-                        gpu_sys_shifted = System(gpu_sys; coords=AT(coords_shifted))
-                        fs_gpu = Array(forces(gpu_sys_shifted, nothing))
-                        @test maximum(norm.(fs_gpu .- fs_cpu)) < 1e-8 * maximum(norm.(fs_cpu))
-                    end
+
+                    # The tiled kernels are given approximate images, unless the cutoff
+                    #   is at least half the shortest diagonal element of the box
+                    b_tile = Molly.tile_boundary(boundary, r_cut)
+                    @test b_tile isa TriclinicBoundary{<:Any, <:Any, <:Any, true}
+                    @test b_tile.basis_vectors == boundary.basis_vectors
+                    @test b_tile.reciprocal_size == boundary.reciprocal_size
+                    half_width = minimum(Molly.box_sides(boundary)) / 2
+                    @test Molly.tile_boundary(boundary, half_width) === boundary
+                    @test Molly.tile_boundary(boundary, prevfloat(half_width)) isa
+                                    TriclinicBoundary{<:Any, <:Any, <:Any, true}
+                    # Coordinates moved by lattice vectors give the same forces, since the
+                    #   Morton order and the block bounds wrap them into the box
+                    coords_shifted = [c + B * SVector{3, T}(rand(rng, -2:2), rand(rng, -2:2),
+                                                           rand(rng, -2:2)) for c in coords]
+                    gpu_sys_shifted = System(gpu_sys; coords=AT(coords_shifted))
+                    fs_gpu = Array(forces(gpu_sys_shifted, nothing))
+                    @test maximum(norm.(fs_gpu .- fs_cpu)) < 1e-8 * maximum(norm.(fs_cpu))
 
                     # The triclinic box test is exact, checked against the distance between
                     #   the boxes over all images up to three lattice vectors away
