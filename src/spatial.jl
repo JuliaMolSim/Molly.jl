@@ -582,7 +582,7 @@ function vector(c1, c2, boundary::RectangularBoundary)
 end
 
 # The components of the basis vectors that are always zero are skipped
-function vector(c1, c2, boundary::TriclinicBoundary{3, T, <:Any, true}) where T
+@inline function vector(c1, c2, boundary::TriclinicBoundary{3, T, <:Any, true}) where T
     a, b, c = boundary.basis_vectors
     rs = boundary.reciprocal_size
     dx, dy, dz = c2 - c1
@@ -595,7 +595,7 @@ function vector(c1, c2, boundary::TriclinicBoundary{3, T, <:Any, true}) where T
     return SVector(dx, dy, dz)
 end
 
-function vector(c1, c2, boundary::TriclinicBoundary{3, T, <:Any, false}) where T
+@inline function vector(c1, c2, boundary::TriclinicBoundary{3, T, <:Any, false}) where T
     bv = boundary.basis_vectors
     offsets = (-1, 0, 1)
     min_sqdist = typemax(c1[1] ^ 2)
@@ -647,7 +647,7 @@ Ensure a coordinate is within the bounding box and return the coordinate.
 """
 wrap_coords(v, boundary::Union{CubicBoundary, RectangularBoundary}) = wrap_coord_1D.(v, boundary)
 
-function wrap_coords(v, boundary::TriclinicBoundary)
+@inline function wrap_coords(v, boundary::TriclinicBoundary)
     bv, rs = boundary.basis_vectors, boundary.reciprocal_size
     v_wrap = v
     # Bound in z-axis

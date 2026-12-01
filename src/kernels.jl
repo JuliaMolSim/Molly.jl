@@ -125,11 +125,16 @@ backends a kernel with a static workgroup size is launched as KernelAbstractions
 it, but keeping the compiled kernel rather than looking it up at every launch, see
 `cached_kernel_function`. The kernels for which `kernel_fastmath` is `true` are compiled
 with fast math on backends that support it, see `fastmath_backend`.
+The arguments are given as `Vararg{Any, N}` so that the method is specialised on them.
+Julia does not specialise on plain varargs that are only passed on, which leaves a dynamic
+call with the argument types looked up at every launch.
 =#
-@inline launch_kernel!(kernel!, args...; ndrange) = kernel!(args...; ndrange=ndrange)
+@inline function launch_kernel!(kernel!, args::Vararg{Any, N}; ndrange) where N
+    return kernel!(args...; ndrange=ndrange)
+end
 
 function launch_kernel!(obj::KernelAbstractions.Kernel{<:Any, <:KernelAbstractions.NDIteration.StaticSize},
-                        args...; ndrange)
+                        args::Vararg{Any, N}; ndrange) where N
     backend = KernelAbstractions.backend(obj)
     # The launches of the CPU backend run the workgroups that cover the ndrange without
     #   bounds checks, which needs its own launch
