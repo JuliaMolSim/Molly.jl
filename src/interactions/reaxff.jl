@@ -484,7 +484,7 @@ end
 """
     System(coord_file_path::AbstractString, reaxff::ReaxFF; eem_tolerance=1e-6,
            eem_max_iterations=200, eem_float_type=Float64, initial_charges=nothing,
-           neighbor_skin=0.0, neighbor_auto_update=true, neighbor_refresh_n_steps=1,
+           dist_buffer=0.0, neighbor_auto_update=true, neighbor_refresh_n_steps=1,
            boundary=nothing, array_type=Array, velocities=nothing, units=true,
            loggers=(), strictness=:warn)
 
@@ -499,15 +499,15 @@ failure to converge raises an error. `initial_charges` contains the initial
 atomic partial charges in units of elementary charge and defaults to zeros. Its sum sets
 the total system charge that is conserved by charge equilibration.
 
-`neighbor_skin` is a non-negative distance added to the largest ReaxFF distance
+`dist_buffer` is a non-negative distance added to the largest ReaxFF distance
 cutoff. It accepts lengths with units; unitless values are interpreted as
-nanometers, regardless of `units`. Without a skin, the default, the neighbor list is
-rebuilt every step. With a positive skin and `neighbor_auto_update=true`, the list is
+nanometers, regardless of `units`. Without a buffer, the default, the neighbor list is
+rebuilt every step. With a positive buffer and `neighbor_auto_update=true`, the list is
 rebuilt only when the atoms have moved far enough since the last rebuild that a pair
 within the ReaxFF cutoffs could be missing from it. With `neighbor_auto_update=false`,
 `neighbor_refresh_n_steps` sets the scheduled neighbor finder rebuild interval and must
-be at least one. An interval greater than one requires a positive skin distance. Select
-a skin large enough to cover atomic motion between rebuilds.
+be at least one. An interval greater than one requires a positive buffer distance. Select
+a buffer large enough to cover atomic motion between rebuilds.
 
 `array_type` must match that specified in the ReaxFF instance. The boundary is read from the file
 unless `boundary` is supplied, and velocities default to zero. Supplied boundaries
@@ -529,7 +529,7 @@ function System(coord_file_path::AbstractString,
                 eem_max_iterations=200,
                 eem_float_type::Type{QT}=Float64,
                 initial_charges=nothing,
-                neighbor_skin=0.0,
+                dist_buffer=0.0,
                 neighbor_auto_update::Bool=true,
                 neighbor_refresh_n_steps::Integer=1,
                 boundary=nothing,
@@ -663,22 +663,22 @@ function System(coord_file_path::AbstractString,
     end
 
     # create neighbor finder
-    neighbor_skin_angstrom = if unit(neighbor_skin) == NoUnits
-        10 * neighbor_skin
+    dist_buffer_angstrom = if unit(dist_buffer) == NoUnits
+        10 * dist_buffer
     else
-        ustrip(u"Å", neighbor_skin)
+        ustrip(u"Å", dist_buffer)
     end
 
-    if neighbor_skin_angstrom < zero(neighbor_skin_angstrom)
-        throw(ArgumentError("neighbor_skin must be non-negative"))
+    if dist_buffer_angstrom < zero(dist_buffer_angstrom)
+        throw(ArgumentError("dist_buffer must be non-negative"))
     end
 
     if neighbor_refresh_n_steps < 1
         throw(ArgumentError("neighbor_refresh_n_steps must be at least 1"))
     end
 
-    if neighbor_refresh_n_steps > 1 && iszero(neighbor_skin_angstrom)
-        throw(ArgumentError("neighbor_refresh_n_steps > 1 requires a positive neighbor skin"))
+    if neighbor_refresh_n_steps > 1 && iszero(dist_buffer_angstrom)
+        throw(ArgumentError("neighbor_refresh_n_steps > 1 requires a positive dist_buffer"))
     end
 
     required_cutoff = max(
@@ -691,9 +691,9 @@ function System(coord_file_path::AbstractString,
         boundary_used,
         strictness,
     )
-    neighbor_list_cutoff = required_cutoff + T(neighbor_skin_angstrom)
-    # Without a skin the list is rebuilt every step, so the displacements are not tracked
-    auto_update = neighbor_auto_update && neighbor_skin_angstrom > zero(neighbor_skin_angstrom)
+    neighbor_list_cutoff = required_cutoff + T(dist_buffer_angstrom)
+    # Without a buffer the list is rebuilt every step, so the displacements are not tracked
+    auto_update = neighbor_auto_update && dist_buffer_angstrom > zero(dist_buffer_angstrom)
 
     if units
         far_dist_cutoff = uconvert(u"nm", neighbor_list_cutoff*u"Å")

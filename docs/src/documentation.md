@@ -659,8 +659,8 @@ This example simulates solvated ubiquitin (PDB ID: 1UBQ) in the isothermal-isoba
 
 It runs on a NVIDIA GPU at 300 K and 1 bar, using a Nosé–Hoover thermostat and an isotropic Monte Carlo barostat. 
 Since ReaxFF does not currently implement the virial, the Monte Carlo barostat is required for pressure coupling.
-In addition, when using the Monte Carlo barostat without a neighbor finder skin, which is the default for ReaxFF, the `trial_find_neighbors` field must be set to `true` in order to refresh the neighbors when a trial attempt changes the atomic coordinates.
-With a skin given by `neighbor_skin`, the neighbor finder rebuilds the list only when needed, including for trial attempts.
+In addition, when using the Monte Carlo barostat without a neighbor finder buffer distance, which is the default for ReaxFF, the `trial_find_neighbors` field must be set to `true` in order to refresh the neighbors when a trial attempt changes the atomic coordinates.
+With a buffer distance given by `dist_buffer`, the neighbor finder rebuilds the list only when needed, including for trial attempts.
 
 ```julia
 using Molly

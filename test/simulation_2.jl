@@ -130,10 +130,10 @@ function Molly.apply_coupling!(sys, buffers, c::JiggleCoupler, sim, neighbors, s
 end
 
 @testset "Neighbor lists match the coordinates" begin
-    # The neighbor finders have no skin and rebuild every step, so any list that is used
-    #   after the atoms move without being rebuilt is detected
-    # Without a skin, auto_update=true rebuilds the list every time without tracking the
-    #   displacements, and auto_update=false rebuilds it every nf_steps steps
+    # The neighbor finders have no buffer distance and rebuild every step, so any list
+    #   that is used after the atoms move without being rebuilt is detected
+    # Without a buffer distance, auto_update=true rebuilds the list every time without
+    #   tracking the displacements, and auto_update=false rebuilds it every nf_steps steps
     function neighbor_check_system(AT, inter_nc, logger_nc; nf_steps=1, auto_update=true)
         rng = Xoshiro(10)
         n_atoms = 100
