@@ -1235,7 +1235,8 @@ end
     return nothing
 end
 
-# The number of pairs that `pairwise_forces_nl_chunks!` finds the displacements of at once
+# The number of pairs that `pairwise_forces_nl_chunks!` finds the displacements of at once,
+#   which must be a power of 2
 const pair_chunk_size = 32
 
 #=
@@ -1247,7 +1248,11 @@ the CPU can find them in parallel. Finding the displacement of the next pair dur
 force calculation of the current one does not work since the compiler moves it back
 after the force calculation.
 The pairs within the cutoff are kept in a buffer, so the loop over the forces does not
-branch on the cutoff.
+branch on the cutoff. The buffers are `MVector`s on the stack. When bounds are checked, as
+they are with `--check-bounds=yes`, which `Pkg.test` uses, the `BoundsError` of a bounds check
+the compiler can not remove would contain the buffer, so the buffer would be allocated on the
+heap at every call. The buffers are therefore indexed in a way that the compiler can see is
+within bounds.
 `pairwise_forces_nl_block!` is kept for `grad_safe` systems, as Enzyme differentiates it,
 and is used for displacements that can not be stored in an `MVector`, such as those with
 uncertainties.
@@ -1275,11 +1280,17 @@ uncertainties.
             dr = vector(coords[i], coords[j], boundary)
             # Every pair is written and those within the cutoff are kept, which avoids a
             #   branch
-            drs[n_kept + 1] = dr
-            chunk_nis[n_kept + 1] = ni - chunk_start
+            # n_kept is less than pair_chunk_size here, so the mask does not change the
+            #   index but shows the compiler that it is within bounds
+            buf_i = (n_kept & (pair_chunk_size - 1)) + 1
+            drs[buf_i] = dr
+            chunk_nis[buf_i] = ni - chunk_start
             n_kept += !skip_pair_cutoff(sqdist_cutoff, sum(abs2, dr))
         end
-        for k in 1:n_kept
+        # A constant range rather than 1:n_kept, so the compiler can see that k is within
+        #   bounds
+        for k in 1:pair_chunk_size
+            k > n_kept && break
             i, j, special = neighbors[chunk_start + chunk_nis[k]]
             dr = drs[k]
             coord_i = coords[i]
