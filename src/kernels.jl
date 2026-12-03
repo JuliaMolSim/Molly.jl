@@ -955,62 +955,29 @@ end
 end
 
 #=
-    sort_reorder_seq!(buffers, coords, boundary, grid_bits=10; curve=:morton)
+    sort_reorder_seq!(buffers, coords, boundary, grid_bits=10)
 
-Compute the order of a set of coordinates along a space-filling curve, the Morton (Z-order)
-curve for `curve=:morton` or the Hilbert curve for `curve=:hilbert`, see
+Compute the order of a set of coordinates along the space-filling Hilbert curve, see
 [`GPUNeighborFinder`](@ref). `grid_bits` is the number of bits of the cell index along
 the longest side of the box. The indices are stored in `buffers.reorder_seq` and the codes
 along the curve in `buffers.reorder_codes`.
 =#
-function sort_reorder_seq!(buffers, coords, boundary, grid_bits=10; curve::Symbol=:morton)
+function sort_reorder_seq!(buffers, coords, boundary, grid_bits=10)
     backend = get_backend(buffers.reorder_seq)
     n_threads_gpu = 32
-    if curve === :hilbert
-        # The codes are stored as Int32
-        D = length(eltype(coords))
-        D * grid_bits <= 31 || throw(ArgumentError("the Hilbert curve needs " *
-                    "D * grid_bits <= 31, got D = $D and grid_bits = $grid_bits"))
-        w, finite_sides = hilbert_grid(boundary, grid_bits)
-        kernel! = hilbert_code_kernel!(backend, n_threads_gpu)
-        kernel!(buffers.reorder_codes, coords, boundary, box_sides(boundary), w,
-                finite_sides, grid_bits; ndrange=length(coords))
-    elseif curve === :morton
-        w, masks = morton_grid(boundary, grid_bits)
-        kernel! = morton_code_kernel!(backend, n_threads_gpu)
-        kernel!(buffers.reorder_codes, coords, boundary, w, masks, grid_bits;
-                ndrange=length(coords))
-    else
-        throw(ArgumentError("curve must be :morton or :hilbert, got $curve"))
-    end
+    D = length(eltype(coords))
+    # The codes are stored as Int32
+    D * grid_bits <= 31 || throw(ArgumentError("the Hilbert curve needs " *
+                "D * grid_bits <= 31, got D = $D and grid_bits = $grid_bits"))
+    w, finite_sides = hilbert_grid(boundary, grid_bits)
+    kernel! = hilbert_code_kernel!(backend, n_threads_gpu)
+    kernel!(buffers.reorder_codes, coords, boundary, box_sides(boundary), w,
+            finite_sides, grid_bits; ndrange=length(coords))
     # The sort reuses scratch memory kept with the buffers, see `reorder_sort_workspace`
     AcceleratedKernels.sortperm!(buffers.reorder_seq, buffers.reorder_codes;
                                  alg=reorder_sort_alg(backend),
                                  workspace=reorder_sort_workspace(buffers, backend))
     return buffers
-end
-
-#=
-The cell widths of the Morton grid and, for each axis, the number of cells minus one.
-The grid covers the box, or for a TriclinicBoundary the brick of the diagonal components
-    of the basis vectors, see `aligned_coord`.
-The number of cells along an axis is a power of two, at most 2^bits, chosen so that the
-    cells are within a factor of sqrt(2) of cubic. The same number of cells along each
-    axis of an elongated box would give long or flat cells, and so blocks of consecutive
-    atoms that interact with more blocks.
-An infinite side has one cell.
-=#
-function morton_grid(boundary, bits)
-    sides = box_sides(boundary)
-    max_side = maximum(s -> isfinite(s) ? s : zero(s), sides)
-    n_cells = map(sides) do s
-        if !isfinite(s) || !(max_side > zero(max_side))
-            return 1
-        else
-            return 1 << clamp(bits - round(Int, log2(max_side / s)), 0, bits)
-        end
-    end
-    return sides ./ n_cells, map(n -> UInt32(n - 1), n_cells)
 end
 
 #=
@@ -1034,22 +1001,6 @@ Coordinates in a triclinic box are wrapped into the brick [0, a_x) Ã— [0, b_y) Ã
     return c_wrap
 end
 
-# The cell indices are taken modulo the number of cells along each axis, which wraps
-#   orthorhombic coordinates that are outside the box
-@kernel function morton_code_kernel!(codes,
-                                     @Const(coords::AbstractVector{SVector{D, C}}),
-                                     boundary,
-                                     w,
-                                     masks,
-                                     bits::Integer) where {D, C}
-    i = @index(Global, Linear)
-    @inbounds if i <= length(coords)
-        scaled_coord = floor.(Int32, aligned_coord(coords[i], boundary) ./ w)
-        cell = (scaled_coord .% UInt32) .& masks
-        codes[i] = generalized_morton_code(cell, bits, Val(D))
-    end
-end
-
 #=
 The cell width of the grid of the Hilbert curve, and for each axis whether the side is
 finite. The Hilbert curve visits a cube of 2^bits cells along each axis, so the cells are
@@ -1068,13 +1019,9 @@ end
 
 # The coordinates are wrapped into the box first, so that coordinates outside it are in the
 #   cell of their image in the box
-@kernel function hilbert_code_kernel!(codes,
-                                            @Const(coords::AbstractVector{SVector{D, C}}),
-                                            boundary,
-                                            sides,
-                                            w,
-                                            finite_sides,
-                                            bits::Integer) where {D, C}
+@kernel function hilbert_code_kernel!(codes, @Const(coords::AbstractVector{SVector{D, C}}),
+                                      boundary, sides, w, finite_sides,
+                                      bits::Integer) where {D, C}
     i = @index(Global, Linear)
     @inbounds if i <= length(coords)
         c = aligned_coord(coords[i], boundary)
@@ -1091,7 +1038,7 @@ end
     finite_side || return UInt32(0)
     x_box = x - side * floor(x / side)
     top = Int32((1 << bits) - 1)
-    # As with the Morton curve, a coordinate that is not finite throws an error
+    # A coordinate that is not finite throws an error
     return clamp(floor(Int32, x_box / w), Int32(0), top) % UInt32
 end
 
@@ -1149,59 +1096,6 @@ indices is an aligned cube of 2^l cells along each axis.
         end
     end
     return code % Int32
-end
-
-# See https://en.wikipedia.org/wiki/Z-order_curve for Morton/Z-order indexing,
-# and https://graphics.stanford.edu/~seander/bithacks.html#InterleaveBMN for
-# the bit-interleaving pattern used in the specialized 2D/3D fast paths.
-# `% UInt32` keeps the bits of a negative index rather than erroring like `UInt32`, so the
-#   masks below take it modulo the grid size.
-function generalized_morton_code(indices, bits::Integer, ::Val{D}) where D
-    if D == 3 && bits <= 10
-        x = (indices[1] % UInt32) & 0x000003ff
-        y = (indices[2] % UInt32) & 0x000003ff
-        z = (indices[3] % UInt32) & 0x000003ff
-        
-        x = (x | (x << 16)) & 0x030000ff
-        x = (x | (x << 8))  & 0x0300f00f
-        x = (x | (x << 4))  & 0x030c30c3
-        x = (x | (x << 2))  & 0x09249249
-
-        y = (y | (y << 16)) & 0x030000ff
-        y = (y | (y << 8))  & 0x0300f00f
-        y = (y | (y << 4))  & 0x030c30c3
-        y = (y | (y << 2))  & 0x09249249
-
-        z = (z | (z << 16)) & 0x030000ff
-        z = (z | (z << 8))  & 0x0300f00f
-        z = (z | (z << 4))  & 0x030c30c3
-        z = (z | (z << 2))  & 0x09249249
-
-        return Int32(x | (y << 1) | (z << 2))
-    elseif D == 2 && bits <= 15
-        x = (indices[1] % UInt32) & 0x00007fff
-        y = (indices[2] % UInt32) & 0x00007fff
-
-        x = (x | (x << 8)) & 0x00ff00ff
-        x = (x | (x << 4)) & 0x0f0f0f0f
-        x = (x | (x << 2)) & 0x33333333
-        x = (x | (x << 1)) & 0x55555555
-
-        y = (y | (y << 8)) & 0x00ff00ff
-        y = (y | (y << 4)) & 0x0f0f0f0f
-        y = (y | (y << 2)) & 0x33333333
-        y = (y | (y << 1)) & 0x55555555
-
-        return Int32(x | (y << 1))
-    else
-        code = 0
-        for bit in 0:(bits-1)
-            for d in 1:D
-                code |= ((indices[d] >> bit) & 1) << (D * bit + (d - 1))
-            end
-        end
-        return Int32(code)
-    end
 end
 
 @kernel function reorder_kernel!(reordered, @Const(original), @Const(seq))

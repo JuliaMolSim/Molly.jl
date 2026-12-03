@@ -8,9 +8,8 @@
 #   KernelAbstractions, which runs them without a GPU.
 #
 # The pipeline generally follows these steps:
-# 1.  **Reordering**: Atoms are periodically reordered along a space-filling curve (Morton
-#     or Hilbert, see `GPUNeighborFinder`)
-#     to improve cache hits during pairwise interactions.
+# 1.  **Reordering**: Atoms are periodically reordered along the space-filling Hilbert
+#     curve (see `GPUNeighborFinder`) to improve cache hits during pairwise interactions.
 # 2.  **Exceptions**: The sparse per-atom lists of excluded and special pairs are
 #     translated into reordered positions, so that the bitmasks of the few 32x32 tiles
 #     that contain exceptions can be built on the fly without storing a mask per tile.
@@ -1185,7 +1184,7 @@ function refresh_gpu_tiles!(buffers, sys, nf, pairwise_inters, step_n, flags)
     N = length(sys.coords)
     if needs_reorder || needs_sparse_refresh || needs_tile_refresh
         if needs_order_refresh
-            sort_reorder_seq!(buffers, sys.coords, sys.boundary; curve=nf.curve)
+            sort_reorder_seq!(buffers, sys.coords, sys.boundary)
         end
 
         if needs_sparse_refresh

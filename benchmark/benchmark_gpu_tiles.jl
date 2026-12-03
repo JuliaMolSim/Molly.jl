@@ -1,8 +1,6 @@
 # Benchmark of the tiled pairwise kernels of GPUNeighborFinder on a GPU backend chosen with
 #   MOLLY_BENCH_GPU, CUDA (the default), AMDGPU, oneAPI or Metal, and the device with
-#   MOLLY_BENCH_DEVICE, starting from 1. Each case is run with the atoms ordered along both
-#   space-filling curves of GPUNeighborFinder, as changes to the kernels can affect them
-#   differently.
+#   MOLLY_BENCH_DEVICE, starting from 1.
 const gpu_package = get(ENV, "MOLLY_BENCH_GPU", "CUDA")
 if gpu_package == "CUDA"
     using CUDA
@@ -34,8 +32,7 @@ function setup_benchmark_system(n_atoms;
                                 r_cut=1.2u"nm",
                                 density=1400.0u"kg/m^3",
                                 box_multiplier=1.0,
-                                seed=42,
-                                curve=:morton)
+                                seed=42)
     T = Float32
     atom_mass = T(39.948)u"g/mol" # Argon
     σ = T(0.34)u"nm"
@@ -64,7 +61,6 @@ function setup_benchmark_system(n_atoms;
             excluded_pairs=(),
             special_pairs=(),
             dist_cutoff=r_cut,
-            curve=curve,
             array_type=AT,
         ),
         force_units=u"kJ * mol^-1 * nm^-1",
@@ -118,24 +114,19 @@ function run_benchmark()
     n_atoms = env_int("MOLLY_TILE_BENCH_ATOMS", 4096)
 
     cases = [
-        case
-        for curve in (:morton, :hilbert)
-        for case in (
-            (
-                name = "dense_f32_$(curve)",
-                description = "High-density cutoff regime",
-                sys = setup_benchmark_system(n_atoms; density=1400.0u"kg/m^3",
-                                             box_multiplier=1.0, seed=42, curve=curve),
-            ),
-            (
-                name = "sparse_f32_$(curve)",
-                description = "Sparse cutoff regime",
-                sys = setup_benchmark_system(n_atoms; density=1400.0u"kg/m^3",
-                                             box_multiplier=4.0, seed=43, curve=curve),
-            ),
-        )
+        (
+            name = "dense_f32",
+            description = "High-density cutoff regime",
+            sys = setup_benchmark_system(n_atoms; density=1400.0u"kg/m^3",
+                                         box_multiplier=1.0, seed=42),
+        ),
+        (
+            name = "sparse_f32",
+            description = "Sparse cutoff regime",
+            sys = setup_benchmark_system(n_atoms; density=1400.0u"kg/m^3",
+                                         box_multiplier=4.0, seed=43),
+        ),
     ]
-
 
     println("Molly GPU Nonbonded Tile Benchmark")
     println("Backend: ", backend, ", device ", Molly.KI.device(backend), ", sub-group width ",
