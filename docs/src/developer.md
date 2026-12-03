@@ -137,7 +137,7 @@ This assumes the corresponding parameters in the force field file do not need ne
 
 ### Furman-Wales smoothness correction
 
-In this code, `smoothness_correction=true` enables additional seventh-degree tapers for selected bond-order and bonded-interaction cutoffs, smoothing of the SBO-to-SBO2 mapping, and a cubic bending factor for the torsion energy.
+In this code, `smoothness_correction=true` enables additional seventh-degree tapers for selected bond-order and bonded-interaction cutoffs, smoothing of the lone-pair count and SBO-to-SBO2 mapping, and a cubic bending factor for the torsion energy.
 These corrections are disabled by default; see [Furman and Wales smoothness correction](@ref).
 
 The function `smoothness_taper(x, a, b)` returns an ascending taper value, as well as its derivative with respect to `x`.
@@ -169,6 +169,10 @@ SBO2 is zero below this interval and two above it, with the first two derivative
 
 The torsion energy uses the bending factor ``(\sin\Theta_{ijk}\sin\Theta_{jkl})^3``, also following [Furman and Wales 2020](https://doi.org/10.1063/5.0013906).
 This makes the torsion contribution decay faster as either bending angle approaches zero or π.
+
+The lone-pair count uses a smooth staircase with ``\lambda = 0.8``, multiplied by an ascending seventh-degree taper over ``|\Delta^e| \in [1.5, 2.3]``.
+Its sign and two-electron spacing follow Figure 1(a) of [Furman and Wales 2020](https://doi.org/10.1063/5.0013906).
+The count and its derivative feed the lone-pair, coordination and valence-angle calculations.
 
 All tapered terms also include the corresponding chain rule terms in their analytical force derivatives.
 

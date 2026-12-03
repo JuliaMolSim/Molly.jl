@@ -1760,6 +1760,27 @@ end
 end
 
 
+@inline function smooth_lone_pairs(Δ_e::T) where {T}
+    x = abs(Δ_e)
+    x_min = T(1.5)
+    x_max = T(2.3)
+
+    if x <= x_min
+        return zero(T), zero(T)
+    end
+
+    λ = T(0.8)
+    sin_x, cos_x = sincos(T(pi) * x)
+
+    value = (x - 1) / 2 + atan(λ * sin_x / (1 - λ * cos_x)) / T(pi)
+    derivative = (1 - λ^2) / (2 * (1 + λ^2 - 2*λ*cos_x))
+
+    taper, dtaper = smoothness_taper(x, x_min, x_max)
+
+    return -sign(Δ_e) * value * taper, -(derivative * taper + value * dtaper)
+end
+
+
 @inline function bond_order(
     atmp,
     bndp,
@@ -2576,8 +2597,9 @@ end
     Δ_lp,
     dn_lp_dΔi,
     S_dE_dΔ,
-    atom_energies::AbstractArray{T}
-) where T
+    atom_energies::AbstractArray{T},
+    ::Val{smoothness_correction},
+) where {T, smoothness_correction}
     i = @index(Global, Linear)
 
     is_float32 = T == Float32
@@ -2599,10 +2621,16 @@ end
         p_lp1 = genp.p_lp1
         p_lp2 = atmp_i.p_lp2
 
-        lp_arg1 = T(2.0) + Δ_e_mod2_i
-        lp_exp1 = exp(-p_lp1 * lp_arg1^2)
+        if smoothness_correction
+            n_lp_i, dn_lp_i = smooth_lone_pairs(Δ_e_i)
+        else
+            lp_arg1 = T(2.0) + Δ_e_mod2_i
+            lp_exp1 = exp(-p_lp1 * lp_arg1^2)
 
-        n_lp_i = -lp_trc + lp_exp1
+            n_lp_i = -lp_trc + lp_exp1
+            dn_lp_i = lp_exp1 * (T(2.0) * -p_lp1) * lp_arg1
+        end
+
         n_lp[i] = n_lp_i
 
         delta_lp_i = n_lp_opt - n_lp_i
@@ -2622,7 +2650,6 @@ end
             inv1 = inv(one(T) + exp(lp_exp2_arg))
         end
 
-        dn_lp_i = lp_exp1 * (T(2.0) * -p_lp1) * lp_arg1
         dn_lp_dΔi[i] = dn_lp_i
 
         dE_dΔi = p_lp2 * -dn_lp_i * inv1 * (one(T) + (one(T) - inv1) * T(75.0) * delta_lp_i)
@@ -2670,6 +2697,7 @@ function lone_pairs!(
         dn_lp_dΔi,
         S_dE_dΔ,
         atom_energies,
+        inter.smoothness_correction,
     )
 
     if is_gpu_backend(backend)
@@ -3130,7 +3158,7 @@ end
         SBO_sum = zero(T)
         SBO_prdt = one(T)
 
-        if Δ_e_mod2[j] >= 0
+        if !smoothness_correction && Δ_e_mod2[j] >= 0
             n_lp_ef = zero(T)
             dn_lp_dΔi_ef = zero(T)
         else
