@@ -435,9 +435,10 @@ end
 Launch the pairwise forces of the interactions that use the neighbor list, possibly
 leaving work to `finish_pairwise_forces_gpu!`, which `gpu_forces!` calls once the specific
 forces are launched. Together they add the forces to `buffers.fs_mat` as
-`pairwise_forces_loop_gpu!` does. The tiled path uses this to wait for the check of
-its tile list as late as possible, so that the host launches the specific forces rather
-than waiting for the device to catch up.
+`pairwise_forces_loop_gpu!` does. `gpu_forces_concurrent!` calls
+`finish_pairwise_force_units_gpu!` instead. The tiled path uses this to wait for the
+check of its tile list as late as possible, so that the host launches the specific forces
+rather than waiting for the device to catch up.
 =#
 function start_pairwise_forces_gpu!(buffers, sys, pairwise_inters, neighbors, needs_vir,
                                     step_n)

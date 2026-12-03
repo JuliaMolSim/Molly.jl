@@ -1394,6 +1394,8 @@ Cache contract:
   does not wait for the check and the forces are left in `buffers.fs_mat_reordered`.
   `finish_pairwise_forces_gpu!`, called once the specific forces are launched, waits for
   it, calculates the forces again if it failed and reverses the reorder.
+  `gpu_forces_concurrent!` calls `finish_pairwise_force_units_gpu!` instead, which
+  reverses the reorder as it applies the force units.
 - `buffers.num_pairs` is the host-side cached interacting-tile count used to
   size the force-kernel launch.
 - `sys.neighbor_finder.initialized` only indicates whether the reordered
@@ -1458,7 +1460,8 @@ end
 As above, but the host does not wait for the check of the tile list, which is left to
 `finish_pairwise_forces_gpu!` once `gpu_forces!` has launched the specific forces. The
 forces are added to `fs_mat` by `finish_pairwise_forces_gpu!`, so that the specific forces
-can be added to it in the meantime, see `gpu_forces_concurrent!`.
+can be added to it in the meantime. `gpu_forces_concurrent!` instead calls
+`finish_pairwise_force_units_gpu!`, which adds them to `fs` directly.
 =#
 function start_pairwise_forces_gpu!(buffers, sys::System{D, <:AbstractGPUArray},
                                     pairwise_inters, ::Nothing, ::Val{needs_vir},
