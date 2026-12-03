@@ -137,7 +137,7 @@ This assumes the corresponding parameters in the force field file do not need ne
 
 ### Furman-Wales smoothness correction
 
-In this code, `smoothness_correction=true` enables additional seventh-degree tapers for selected bond-order and bonded-interaction cutoffs, and smoothing of the SBO-to-SBO2 mapping.
+In this code, `smoothness_correction=true` enables additional seventh-degree tapers for selected bond-order and bonded-interaction cutoffs, smoothing of the SBO-to-SBO2 mapping, and a cubic bending factor for the torsion energy.
 These corrections are disabled by default; see [Furman and Wales smoothness correction](@ref).
 
 The function `smoothness_taper(x, a, b)` returns an ascending taper value, as well as its derivative with respect to `x`.
@@ -166,6 +166,9 @@ The taper is exactly one above ``BO = 1``, so the existing functional form is re
 The SBO-to-SBO2 mapping uses an increasing quintic tapering function with the interval specified in Figure 1(c) of [Furman and Wales 2020](https://doi.org/10.1063/5.0013906).
 For the interval ``-0.2 < \mathrm{SBO} < 2.2``, the function `smooth_sbo2` uses ``t = (\mathrm{SBO} + 0.2)/2.4`` and ``\mathrm{SBO2} = 2t^3(10 - 15t + 6t^2)``.
 SBO2 is zero below this interval and two above it, with the first two derivatives vanishing at both endpoints.
+
+The torsion energy uses the bending factor ``(\sin\Theta_{ijk}\sin\Theta_{jkl})^3``, also following [Furman and Wales 2020](https://doi.org/10.1063/5.0013906).
+This makes the torsion contribution decay faster as either bending angle approaches zero or π.
 
 All tapered terms also include the corresponding chain rule terms in their analytical force derivatives.
 

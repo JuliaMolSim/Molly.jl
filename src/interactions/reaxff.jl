@@ -3882,12 +3882,13 @@ end
                                         sin_3ω = T(3.0) * sin_ω - T(4.0) * sin_ω^3
 
                                         sin_prod = sin_Θ_ijk * sin_Θ_jkl
+                                        sin_prod_tors = smoothness_correction ? sin_prod^3 : sin_prod
 
                                         tor_sum1 = T(2.0) - BO_π[idx_k, j] - f11
                                         tor_exp1 = exp(p_tor1 * tor_sum1^2)
                                         tor_V = T(0.5) * (V1 * (one(T) + cos_ω) + V2 * tor_exp1 * (one(T) - cos_2ω) + V3 * (one(T) + cos_3ω))
 
-                                        sin_prod_tor_V = sin_prod * tor_V
+                                        sin_prod_tor_V = sin_prod_tors * tor_V
                                         torsion_engy = f10 * sin_prod_tor_V
 
                                         if smoothness_correction
@@ -3913,7 +3914,7 @@ end
                                         Atomix.@atomic conj_energies[j] += conj_engy 
 
                                         # Write forces of E_tors and E_conj
-                                        dE_tors_pref = f10 * sin_prod * T(0.5) * V2 * tor_exp1 * (one(T) - cos_2ω) * p_tor1 * T(2.0) * tor_sum1
+                                        dE_tors_pref = f10 * sin_prod_tors * T(0.5) * V2 * tor_exp1 * (one(T) - cos_2ω) * p_tor1 * T(2.0) * tor_sum1
                                         dE_tors_dΔjk = dE_tors_pref * -df11_dΔjk
                                         
                                         Atomix.@atomic S_dE_dΔ[j] += dE_tors_dΔjk
@@ -3965,6 +3966,11 @@ end
                                         dE_tors_dΘijk = f10 * cos_ijk_sin_jkl * tor_V
                                         dE_tors_dΘjkl = f10 * sin_ijk_cos_jkl * tor_V
 
+                                        if smoothness_correction
+                                            dE_tors_dΘijk *= 3 * sin_prod^2
+                                            dE_tors_dΘjkl *= 3 * sin_prod^2
+                                        end
+
                                         dE_conj_pref = f12 * p_cot1 * conj_cos_2
                                         dE_conj_dΘijk = dE_conj_pref * cos_ijk_sin_jkl
                                         dE_conj_dΘjkl = dE_conj_pref * sin_ijk_cos_jkl
@@ -3992,7 +3998,7 @@ end
                                             group
                                         )
 
-                                        dE_tors_dω = f10 * sin_prod * T(0.5) * (
+                                        dE_tors_dω = f10 * sin_prod_tors * T(0.5) * (
                                                         V1 * -sin_ω + 
                                                         V2 * tor_exp1 * sin_2ω * T(2.0) +
                                                         V3 * -sin_3ω * T(3.0)
