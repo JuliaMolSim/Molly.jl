@@ -460,7 +460,7 @@ when `smoothness_correction=false`.
 These three thresholds are dimensionless.
 
 `smoothness_correction=true` enables the Furman-Wales smoothness
-corrections to bond orders and energy terms ([Furman and Wales 2019](https://doi.org/10.1021/acs.jpclett.9b02810)).
+corrections to bond orders and energy terms ([Furman and Wales 2019](https://doi.org/10.1021/acs.jpclett.9b02810) and [Furman and Wales 2020](https://doi.org/10.1063/5.0013906)).
 The default is `false`.
 
 Use `System(coord_file_path, reaxff; ...)` to set up coordinates, neighbor finding,

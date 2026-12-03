@@ -717,7 +717,7 @@ simulate!(sys, simulator, 4_000_000)    # 1 ns
 
 ReaxFF uses several cutoffs in its functional forms for bond-orders and distances to limit the number of interactions that require evaluating, therefore saving computation. 
 However, abrupt truncation at these various cutoffs introduces discontinuities in the potential energy and forces, which can result in poor energy conservation and other issues. 
-This implementation provides an optional flag to turn on the smoothness correction based on [Furman and Wales (2019)](https://doi.org/10.1021/acs.jpclett.9b02810), which applies seventh-order polynomial tapering functions to bond orders and selected bonded energy contributions near their cutoffs.
+This implementation provides an optional flag to turn on the smoothness correction based on [Furman and Wales (2019)](https://doi.org/10.1021/acs.jpclett.9b02810) and [Furman and Wales 2020](https://doi.org/10.1063/5.0013906). This includes seventh-order polynomial tapering functions applied to bond orders and selected bonded energy contributions near their cutoffs, smooth lone-pair and SBO-to-SBO2 functions, and a cubic torsion bending factor.
 
 Enable the correction by setting `smoothness_correction=true` when constructing the `ReaxFF` interaction, before creating the `System`. The default is `false`.
 
@@ -730,7 +730,6 @@ reaxff = ReaxFF(
 )
 ```
 
-In this implementation, this smoothness correction smooths the uncorrected bond-order components and applies tapering to the valence-angle, penalty, conjugation, torsion, hydrogen-bond, and C–O triple-bond correction ReaxFF energy terms. 
 The same force-field parameter file is used, but enabling the correction changes the evaluated energies and forces near the affected cutoffs.
 More details about the implementation of this correction can be found in the [Furman-Wales smoothness correction](@ref) section of the developer documentation.
 
