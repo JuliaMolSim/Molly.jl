@@ -1739,6 +1739,27 @@ end
 end
 
 
+# Increasing quintic tapering function used to smooth the SBO-to-SBO2 conversion
+@inline function smooth_sbo2(SBO::T) where {T}
+    x_min = T(-0.2)
+    x_max = T(2.2)
+
+    if SBO <= x_min
+        return zero(T), zero(T)
+    elseif SBO >= x_max
+        return T(2), zero(T)
+    end
+
+    width_inv = inv(x_max - x_min)
+    t = (SBO - x_min) * width_inv
+
+    value = 2 * t^3 * (10 - 15*t + 6*t^2)
+    derivative = 60 * t^2 * (1 - t)^2 * width_inv
+
+    return value, derivative
+end
+
+
 @inline function bond_order(
     atmp,
     bndp,
@@ -3131,7 +3152,9 @@ end
         dSBO_pref = SBO_prdt * T(8.0) * sbo_sm1
         dSBO_dΔj = (SBO_prdt - one(T)) * (one(T) + p_val8 * dn_lp_dΔi_ef)
 
-        if SBO <= zero(T)
+        if smoothness_correction
+            SBO2, dSBO2 = smooth_sbo2(SBO)
+        elseif SBO <= zero(T)
             SBO2 = zero(T)
             dSBO2 = zero(T)
         elseif SBO < 1.0
