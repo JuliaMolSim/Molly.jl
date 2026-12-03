@@ -563,14 +563,14 @@ end
         grad_atol = (quantity == :force_loss ? 1e-7 : 1e-8)
 
         reaxff = ReaxFF(
-            force_field_file=joinpath(data_dir, "ReaxFF", "force_fields", "Chenoweth_2008_CHO.ff"),
+            force_field_file=joinpath(ff_dir, "ReaxFF", "Chenoweth_2008_CHO.ff"),
             float_type=Float64,
             array_type=Array,
             smoothness_correction=smoothness_correction,
         )
 
         sys = System(
-            joinpath(data_dir, "ReaxFF", "data", structure_file),
+            joinpath(data_dir, "ReaxFF", structure_file),
             reaxff;
             boundary=CubicBoundary(2.5),
             array_type=Array,

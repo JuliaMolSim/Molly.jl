@@ -756,13 +756,13 @@ end
     reaxff_dir = joinpath(data_dir, "ReaxFF")
     for AT in array_list
         reaxff = ReaxFF(
-            force_field_file=joinpath(reaxff_dir, "force_fields", "Chenoweth_2008_CHO.ff"),
+            force_field_file=joinpath(ff_dir, "ReaxFF", "Chenoweth_2008_CHO.ff"),
             float_type=Float64,
             array_type=AT,
         )
         boundary = CubicBoundary(3.5u"nm")
         # Without a skin the list is rebuilt every step and nothing is tracked
-        sys = System(joinpath(reaxff_dir, "data", "methane_oxidation.pdb"), reaxff;
+        sys = System(joinpath(reaxff_dir, "methane_oxidation.pdb"), reaxff;
                      boundary=boundary, array_type=AT)
         nf = sys.neighbor_finder
         @test !nf.auto_update
@@ -774,20 +774,20 @@ end
 
         # With a skin the list is rebuilt when needed, given the ReaxFF cutoffs
         reaxff_skin = ReaxFF(
-            force_field_file=joinpath(reaxff_dir, "force_fields", "Chenoweth_2008_CHO.ff"),
+            force_field_file=joinpath(ff_dir, "ReaxFF", "Chenoweth_2008_CHO.ff"),
             float_type=Float64,
             array_type=AT,
         )
-        sys_skin = System(joinpath(reaxff_dir, "data", "methane_oxidation.pdb"), reaxff_skin;
+        sys_skin = System(joinpath(reaxff_dir, "methane_oxidation.pdb"), reaxff_skin;
                           boundary=boundary, array_type=AT, dist_buffer=0.1u"nm")
         nf_skin = sys_skin.neighbor_finder
         @test nf_skin.auto_update
         required = Molly.neighbor_cutoff(reaxff_skin)
         @test uconvert(u"nm", nf_skin.dist_cutoff - 0.1u"nm") ≈ uconvert(u"nm", required)
         @test sqrt(Molly.neighbor_inters_sqdist(sys_skin)) ≈ uconvert(u"nm", required)
-        sys_skin_ref = System(joinpath(reaxff_dir, "data", "methane_oxidation.pdb"),
-                              ReaxFF(force_field_file=joinpath(reaxff_dir, "force_fields",
-                                                    "Chenoweth_2008_CHO.ff"),
+        sys_skin_ref = System(joinpath(reaxff_dir, "methane_oxidation.pdb"),
+                              ReaxFF(force_field_file=joinpath(ff_dir, "ReaxFF",
+                                                               "Chenoweth_2008_CHO.ff"),
                                      float_type=Float64, array_type=AT);
                               boundary=boundary, array_type=AT)
         sim = Langevin(dt=0.25u"fs", temperature=300.0u"K", friction=1.0u"ps^-1")

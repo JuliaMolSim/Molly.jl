@@ -221,7 +221,7 @@ end
         strictness=:nowarn,
     )
     sys = System(
-        joinpath(data_dir, "ReaxFF", "data", "crambin.pdb"),
+        joinpath(data_dir, "crambin.pdb"),
         ff;
         nonbonded_method=SetupPME(mesh_dims=(43, 43, 43)),
         center_coords=false,

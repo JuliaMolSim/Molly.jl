@@ -510,7 +510,7 @@ Partial charges for all atoms are also updated each MD step using a dynamic char
 Force-field parameters are assigned by chemical element and their combinations. 
 Parameters sets are generally developed for particular chemical applications, so careful selection of a force-field file is important for the environments and reactions you intend to simulate. 
 A selection of literature ReaxFF force-fields is provided in the
-[ReaxFF force-field directory](https://github.com/JuliaMolSim/Molly.jl/tree/master/data/ReaxFF/force_fields).
+[ReaxFF force-field directory](https://github.com/JuliaMolSim/Molly.jl/tree/master/data/force_fields/ReaxFF).
 
 For implementation notes, see [ReaxFF implementation details](@ref).
 
@@ -531,7 +531,7 @@ We use `Float64` to set internal ReaxFF calculations to double-precision, which 
 using Molly
 using CUDA
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data", "ReaxFF")
+data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 float_type = Float64
 array_type = CuArray
 ```
@@ -546,7 +546,7 @@ The `force_field_file` argument selects the parameter file, while `float_type` a
 
 ```julia
 reaxff = ReaxFF(
-    force_field_file=joinpath(data_dir, "force_fields", "Chenoweth_2008_CHO.ff"),
+    force_field_file=joinpath(data_dir, "force_fields", "ReaxFF", "Chenoweth_2008_CHO.ff"),
     float_type=float_type,
     array_type=array_type
 )
@@ -568,7 +568,7 @@ These loggers run during minimization, equilibration, and production.
 
 ```julia
 sys = System(
-    joinpath(data_dir, "data", "methane_oxidation.pdb"),
+    joinpath(data_dir, "ReaxFF", "methane_oxidation.pdb"),
     reaxff;
     boundary=CubicBoundary(float_type(2.5)u"nm"),
     array_type=array_type,
@@ -666,18 +666,18 @@ With a buffer distance given by `dist_buffer`, the neighbor finder rebuilds the 
 using Molly
 using CUDA
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data", "ReaxFF")
+data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 float_type = Float64
 array_type = CuArray
 
 reaxff = ReaxFF(
-    force_field_file=joinpath(data_dir, "force_fields", "Monti_2013_CHONSMgPNaCuCl.ff"),
+    force_field_file=joinpath(data_dir, "force_fields", "ReaxFF", "Monti_2013_CHONSMgPNaCuCl.ff"),
     float_type=float_type,
     array_type=array_type
 )
 
 sys = System(
-    joinpath(data_dir, "data", "1UBQ_solvated.pdb"),
+    joinpath(data_dir, "ReaxFF", "1UBQ_solvated.pdb"),
     reaxff;
     boundary=CubicBoundary(float_type(6.503)u"nm"),
     array_type=array_type,
@@ -723,7 +723,7 @@ Enable the correction by setting `smoothness_correction=true` when constructing 
 
 ```julia
 reaxff = ReaxFF(
-    force_field_file=joinpath(data_dir, "force_fields", "Chenoweth_2008_CHO.ff"),
+    force_field_file=joinpath(data_dir, "force_fields", "ReaxFF", "Chenoweth_2008_CHO.ff"),
     float_type=float_type,
     array_type=array_type,
     smoothness_correction=true,

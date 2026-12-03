@@ -111,14 +111,15 @@ end
             qeq_tolerance = 1e-12
 
             reaxff = ReaxFF(
-                force_field_file=joinpath(data_dir, "ReaxFF", "force_fields", "Monti_2013_CHONSMgPNaCuCl.ff"),
+                force_field_file=joinpath(data_dir, "force_fields", "ReaxFF",
+                                          "Monti_2013_CHONSMgPNaCuCl.ff"),
                 float_type=float_type,
                 array_type=array_type,
                 smoothness_correction=true
             )
 
             sys = System(
-                joinpath(data_dir, "ReaxFF", "data", "crambin.pdb"),
+                joinpath(data_dir, "crambin.pdb"),
                 reaxff,
                 boundary=CubicBoundary(float_type(5.3004)u"nm"),
                 array_type=array_type,
