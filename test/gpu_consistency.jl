@@ -567,45 +567,21 @@ end
                 @test issorted(found_tree; by=t -> ((t[2] - 1) ÷ 32, (t[1] - 1) ÷ 32, t[2], t[1]))
                 @test any(t -> t[3] == 0x00, found_tree) && any(t -> t[3] == 0x01, found_tree)
 
-                # Each search is timed with the buffers and the faster one is then used,
-                #   which finds the same tiles
-                times = Molly.tile_scratch(buffers).tile_search
-                for _ in 1:(2 * Molly.TILE_SEARCH_N_TIMED + 2)
-                    Molly.find_interacting_tiles!(buffers, gpu_sys, n_blocks)
-                    @test tile_list(buffers) == tiles_all_pairs
-                end
-                @test times.n_timed == [Molly.TILE_SEARCH_N_TIMED, Molly.TILE_SEARCH_N_TIMED]
-                @test all(isfinite, times.ms)
-                @test Molly.choose_tile_search!(times, gpu_sys, n_blocks,
-                            buffers.num_tile_candidates) == (times.ms[2] < times.ms[1], false)
-
-                n_timed = fill(Molly.TILE_SEARCH_N_TIMED, 2)
-                times_test = Molly.TileSearchTimes(n_blocks, 1000, copy(n_timed), [2.0, 1.0])
-                @test Molly.choose_tile_search!(times_test, gpu_sys, n_blocks, 1000) == (true, false)
-                times_test.ms .= [1.0, 2.0]
-                @test Molly.choose_tile_search!(times_test, gpu_sys, n_blocks, 1400) == (false, false)
-                # They are timed again when the number of tiles or of blocks changes
-                @test Molly.choose_tile_search!(times_test, gpu_sys, n_blocks, 2000)[2]
-                @test times_test.n_timed == [0, 0]
-                times_test = Molly.TileSearchTimes(n_blocks, 1000, copy(n_timed), [2.0, 1.0])
-                @test Molly.choose_tile_search!(times_test, gpu_sys, n_blocks + 1, 1000)[2]
-                # The search over all pairs is not tried for too many blocks
-                n_blocks_large = Molly.TILE_SEARCH_MAX_ALL_PAIRS_BLOCKS + 1
-                times_test = Molly.TileSearchTimes(n_blocks_large, 0, [0, n_timed[2]], [Inf, 1.0])
-                @test Molly.choose_tile_search!(times_test, gpu_sys, n_blocks_large, 0) == (true, false)
-                # A search set with the environment variable is not timed
-                withenv("MOLLY_TILE_TREE_MIN_BLOCKS" => "1") do
-                    times_test = Molly.TileSearchTimes()
-                    @test Molly.choose_tile_search!(times_test, gpu_sys, n_blocks, 0) == (true, false)
-                    @test times_test.n_blocks == 0
-                end
-
                 # The tree search is used from a number of blocks that grows with the tiles
                 #   per block of the previous search, or 0 tiles before the first search
-                @test Molly.use_tile_tree(gpu_sys, 20_000, 0)
-                @test !Molly.use_tile_tree(gpu_sys, 2_000, 0)
-                @test Molly.use_tile_tree(gpu_sys, 6_000, 6_000 * 30)
-                @test !Molly.use_tile_tree(gpu_sys, 6_000, 6_000 * 300)
+                @test Molly.use_tile_tree(gpu_sys, 60_000, 0)
+                @test !Molly.use_tile_tree(gpu_sys, 20_000, 0)
+                @test Molly.use_tile_tree(gpu_sys, 30_000, 30_000 * 30)
+                @test !Molly.use_tile_tree(gpu_sys, 30_000, 30_000 * 300)
+                # The number of blocks in the launch config is used ahead of the
+                #   environment variable and the heuristic
+                Molly.set_tile_launch_config!(gpu_sys; tile_tree_min_blocks=1)
+                withenv("MOLLY_TILE_TREE_MIN_BLOCKS" => "1000000") do
+                    @test Molly.use_tile_tree(gpu_sys, 2, 0)
+                end
+                Molly.set_tile_launch_config!(gpu_sys; tile_tree_min_blocks=typemax(Int))
+                @test !Molly.use_tile_tree(gpu_sys, 1_000_000, 0)
+                Molly.reset_tile_launch_config!(gpu_sys)
 
                 for tree_min_blocks in ("1", "1000000")
                     withenv("MOLLY_TILE_TREE_MIN_BLOCKS" => tree_min_blocks) do

@@ -494,36 +494,18 @@ end
 ## Scratch memory
 
 #=
-The times of the two searches for interacting tiles measured with a set of buffers, see
-`choose_tile_search!`. Index 1 is the search over all pairs of blocks and index 2 the tree
-search. `n_timed` counts the searches timed and `ms` is the shortest time after the first,
-which compiles the kernels. They are for `n_blocks` blocks and a list of about `n_tiles`
-tiles, and are measured again when those change.
-=#
-mutable struct TileSearchTimes
-    n_blocks::Int
-    n_tiles::Int
-    n_timed::Vector{Int}
-    ms::Vector{Float64}
-end
-
-TileSearchTimes() = TileSearchTimes(0, 0, [0, 0], [Inf, Inf])
-
-#=
 Scratch memory of the tiled path kept with a set of buffers, see `tile_scratch`:
 `morton_sort` is the workspace of the sort of the Morton codes, which is reused at every
 reorder since the number of atoms does not change.
-`tile_search` is the times of the searches for interacting tiles, see `TileSearchTimes`.
 =#
 mutable struct TileScratch
     morton_sort::Any
-    tile_search::TileSearchTimes
 end
 
 function tile_scratch(buffers)
     scratch = buffers.tile_scratch[]
     if !(scratch isa TileScratch)
-        scratch = TileScratch(nothing, TileSearchTimes())
+        scratch = TileScratch(nothing)
         buffers.tile_scratch[] = scratch
     end
     return scratch::TileScratch
@@ -1728,18 +1710,12 @@ repeated. The vectors start at a size that is enough for typical systems, see
 `init_buffers!`, and are kept for later searches.
 =#
 function find_interacting_tiles!(buffers, sys, n_blocks)
-    times = tile_scratch(buffers).tile_search
-    use_tree, timed = choose_tile_search!(times, sys, n_blocks, buffers.num_tile_candidates)
+    use_tree = use_tile_tree(sys, n_blocks, buffers.num_tile_candidates)
     search! = use_tree ? find_interacting_tiles_tree! : find_interacting_tiles_all_pairs!
-    backend = get_backend(sys.coords)
-    # A timed search starts once the kernels queued before it are done
-    timed && KernelAbstractions.synchronize(backend)
-    t_start = time_ns()
     reset_interacting_tile_state!(buffers)
     search!(buffers, sys, n_blocks)
     n_tiles = Int(only(from_device(buffers.num_interacting_tiles)))
-    grown = n_tiles > length(buffers.interacting_tiles_i)
-    if grown
+    if n_tiles > length(buffers.interacting_tiles_i)
         grow_interacting_tiles!(buffers, n_tiles)
         reset_interacting_tile_state!(buffers)
         search!(buffers, sys, n_blocks)
@@ -1749,71 +1725,7 @@ function find_interacting_tiles!(buffers, sys, n_blocks)
     buffers.num_pairs = n_tiles
     buffers.num_tile_candidates = n_tiles
     use_tree && sort_interacting_tiles!(buffers, n_tiles)
-    if timed
-        KernelAbstractions.synchronize(backend)
-        # A search that was run twice to grow the list is not counted
-        if !grown
-            record_tile_search_time!(times, use_tree, n_tiles, (time_ns() - t_start) / 1.0e6)
-        end
-    end
     return buffers
-end
-
-#=
-The search for interacting tiles to use, as whether it is the tree search, and whether to
-time it.
-Which search is faster depends on the device as well as on the system. On an RTX 5090 the
-search over all pairs of blocks is the faster one up to 30,000-60,000 blocks, several times
-the number that `use_tile_tree` gives, and up to more blocks in a triclinic box than in a
-rectangular one. So both are timed with the buffers and the faster one is kept. The search
-waits for the device to read the number of tiles in any case, so timing it only adds a
-wait for the kernels queued before it.
-Each search is timed `TILE_SEARCH_N_TIMED` times, starting with the one that
-`use_tile_tree` gives, so that a single force calculation uses the same search as without
-the timing. The search over all pairs is not tried above `TILE_SEARCH_MAX_ALL_PAIRS_BLOCKS`
-blocks, where its time, which grows with the square of the number of blocks, is too long
-to try. The times are measured again when the number of blocks changes, or the number of
-tiles changes by more than half.
-The searches are not timed when `MOLLY_TILE_TREE_MIN_BLOCKS` is set.
-=#
-const TILE_SEARCH_N_TIMED = 3
-const TILE_SEARCH_MAX_ALL_PAIRS_BLOCKS = 150_000
-
-function choose_tile_search!(times::TileSearchTimes, sys, n_blocks, n_tiles_previous)
-    tree_first = use_tile_tree(sys, n_blocks, n_tiles_previous)
-    haskey(ENV, "MOLLY_TILE_TREE_MIN_BLOCKS") && return tree_first, false
-    tiles_changed = (times.n_tiles > 0 && n_tiles_previous > 0 &&
-                     !(2 * times.n_tiles <= 3 * n_tiles_previous <= 4.5 * times.n_tiles))
-    if times.n_blocks != n_blocks || tiles_changed
-        times.n_blocks = n_blocks
-        times.n_tiles = 0
-        times.n_timed .= 0
-        times.ms .= Inf
-    end
-    first_search, other_search = (tree_first ? (2, 1) : (1, 2))
-    try_other = (other_search == 2 || n_blocks <= TILE_SEARCH_MAX_ALL_PAIRS_BLOCKS)
-    if times.n_timed[first_search] < TILE_SEARCH_N_TIMED
-        return tree_first, true
-    elseif try_other && times.n_timed[other_search] < TILE_SEARCH_N_TIMED
-        return !tree_first, true
-    elseif times.n_timed[other_search] < TILE_SEARCH_N_TIMED
-        return tree_first, false
-    else
-        return times.ms[2] < times.ms[1], false
-    end
-end
-
-function record_tile_search_time!(times::TileSearchTimes, use_tree::Bool, n_tiles, ms)
-    search = (use_tree ? 2 : 1)
-    times.n_timed[search] += 1
-    # The first search compiles the kernels
-    if times.n_timed[search] > 1
-        times.ms[search] = min(times.ms[search], ms)
-    end
-    if times.n_tiles == 0
-        times.n_tiles = n_tiles
-    end
-    return times
 end
 
 # Replace the interacting tile vectors with ones that hold at least `n_tiles` tiles,
@@ -1860,38 +1772,48 @@ function find_interacting_tiles_tree!(buffers, sys::System{D}, n_blocks) where D
 end
 
 #=
-Whether to use the tree search rather than the all-pairs search before the two have been
-timed, see `choose_tile_search!`, given the number of tiles found by the previous search,
-or 0 before the first search.
+Whether to use the tree search rather than the all-pairs search, given the number of
+tiles found by the previous search, or 0 before the first search.
+It is used from the number of blocks set in the launch config of the system, see
+`autotune_tile_search!`, or else with `MOLLY_TILE_TREE_MIN_BLOCKS`, or else from the
+number given by `tile_tree_min_blocks_heuristic`.
+=#
+function use_tile_tree(sys, n_blocks, n_tiles_previous)
+    min_blocks = effective_tile_tree_min_blocks_override(tile_launch_config(sys))
+    if min_blocks === nothing
+        min_blocks = tile_tree_min_blocks_heuristic(sys, n_blocks, n_tiles_previous)
+    end
+    return n_blocks >= min_blocks
+end
+
+#=
+The number of blocks from which the tree search is expected to be faster than the
+all-pairs search.
 The all-pairs search takes time in proportion to the square of the number of blocks.
-Below about a million atoms there are too few blocks to keep the GPU busy with one work-item
+Below a few million atoms there are too few blocks to keep the GPU busy with one work-item
 walking the tree per block, so the time of the tree search and of the sort of its tiles
 depends less on the number of blocks than on the tiles per block, which set the length of
 each walk. The two take the same time at a number of blocks that grows with the square
-root of the tiles per block. Measured as the time per step on an RTX A6000 for liquid
-argon, water and protein in water with cutoffs of 0.7-2.0 nm, giving 40-260 tiles per
-block, it is 4,600-9,700 blocks for orthorhombic boxes and 3,200-5,400 blocks for
-truncated octahedra, where the box test costs more, see `boxes_within_cutoff`. The
-expressions below are within 10% of most of these and at most 35% above the rest, which
-costs at most 2% of the time per step since the searches take similar times there.
+root of the tiles per block. For Lennard-Jones fluids with a cutoff of 1.2 nm, giving
+45-125 tiles per block, the factor is about 5,200 for cubic boxes and 5,600-6,600 for
+triclinic ones on an RTX 5090, and about 3,300 for cubic boxes on an RTX A6000. The
+all-pairs search takes about the same time in a triclinic box as in a cubic one, but the
+tree search takes 20-50% longer. The factors below are between those of the two GPUs, so
+that the searches take similar times at the number of blocks given.
 Before the first search, the tiles per block of a solvated protein with a cutoff of
 1.2 nm are assumed.
 =#
-const TILE_TREE_BLOCKS_PER_SQRT_TILE = 750
-const TILE_TREE_BLOCKS_PER_SQRT_TILE_TRICLINIC = 470
+const TILE_TREE_BLOCKS_PER_SQRT_TILE = 4_000
+const TILE_TREE_BLOCKS_PER_SQRT_TILE_TRICLINIC = 5_000
 const TILE_TREE_DEFAULT_TILES_PER_BLOCK = 100
 
-function use_tile_tree(sys, n_blocks, n_tiles_previous)
-    min_blocks = env_override("MOLLY_TILE_TREE_MIN_BLOCKS")
-    if min_blocks === nothing
-        tiles_per_block = (n_tiles_previous > 0 ? n_tiles_previous / n_blocks :
-                                                  TILE_TREE_DEFAULT_TILES_PER_BLOCK)
-        blocks_per_sqrt_tile = (sys.boundary isa TriclinicBoundary ?
-                                TILE_TREE_BLOCKS_PER_SQRT_TILE_TRICLINIC :
-                                TILE_TREE_BLOCKS_PER_SQRT_TILE)
-        min_blocks = blocks_per_sqrt_tile * sqrt(tiles_per_block)
-    end
-    return n_blocks >= min_blocks
+function tile_tree_min_blocks_heuristic(sys, n_blocks, n_tiles_previous)
+    tiles_per_block = (n_tiles_previous > 0 ? n_tiles_previous / n_blocks :
+                                              TILE_TREE_DEFAULT_TILES_PER_BLOCK)
+    blocks_per_sqrt_tile = (sys.boundary isa TriclinicBoundary ?
+                            TILE_TREE_BLOCKS_PER_SQRT_TILE_TRICLINIC :
+                            TILE_TREE_BLOCKS_PER_SQRT_TILE)
+    return blocks_per_sqrt_tile * sqrt(tiles_per_block)
 end
 
 # The number of levels above the blocks and, for each of those levels `k`, the offset
