@@ -121,7 +121,7 @@ function restore_trial_state!(sys, eem::ElectronegativityEqualizationMethod, sna
     eem.state.q_backup .= snapshot.q_backup
     eem.state.history_count = snapshot.history_count
     eem.state.last_history_step = snapshot.last_history_step
-    write_charges!(sys, eem.state.q, get_backend(sys.coords))
+    write_charges!(sys, eem.state.q)
     return nothing
 end
 
@@ -1514,7 +1514,7 @@ end
     )
 end
 
-function write_charges!(sys, q, backend)
+function write_charges!(sys, q)
     sys.atoms .= write_atom_charge.(sys.atoms, q)
     return nothing
 end
@@ -1543,7 +1543,7 @@ end
 AtomsCalculators.@generate_interface function AtomsCalculators.potential_energy(sys, eem::ElectronegativityEqualizationMethod; neighbors, step_n::Integer=0, n_threads::Integer=Threads.nthreads(), kwargs...)
     backend = get_backend(sys.coords)
     charge_equilibration!(eem, sys, neighbors, step_n, backend; n_threads=n_threads)
-    write_charges!(sys, eem.state.q, backend)
+    write_charges!(sys, eem.state.q)
 
     QT = typeof(eem.tolerance)
 
@@ -1562,7 +1562,7 @@ end
 AtomsCalculators.@generate_interface function AtomsCalculators.forces!(fs, sys, eem::ElectronegativityEqualizationMethod; neighbors, step_n::Integer=0, n_threads::Integer=Threads.nthreads(), kwargs...)
     backend = get_backend(sys.coords)
     charge_equilibration!(eem, sys, neighbors, step_n, backend; n_threads=n_threads)
-    write_charges!(sys, eem.state.q, backend)
+    write_charges!(sys, eem.state.q)
 
     return fs
 end

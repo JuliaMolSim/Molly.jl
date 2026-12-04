@@ -314,9 +314,9 @@ function cached_kernel_function(backend, f::F, args::Tuple,
 end
 
 # Compile a KernelInterface kernel and launch it with `numgroups` work-groups of
-#   `workgroupsize` work-items
-function launch_tile_kernel!(backend, f::F, args...; numgroups, workgroupsize,
-                             options=(;)) where F
+#   `workgroupsize` work-items, specialised on the arguments as `launch_kernel!` is
+function launch_tile_kernel!(backend, f::F, args::Vararg{Any, N}; numgroups, workgroupsize,
+                             options=(;)) where {F, N}
     kernel = tile_kernel(backend, f, args, options)
     kernel(args...; numgroups=numgroups, workgroupsize=workgroupsize)
     return nothing
@@ -450,6 +450,32 @@ function tile_threads(sys)
     actual_x = min(threads_x, max_threads)
     actual_y = min(threads_y, fld(max_threads, actual_x))
     return (actual_x, actual_y)
+end
+
+#=
+The boundary given to the tiled kernels.
+A TriclinicBoundary with exact images is replaced by the same box with approximate images
+when the cutoff of the neighbor finder is less than half of `single_image_width`. The
+kernels only use the displacements of pairs within that cutoff. Such a displacement has
+every component smaller than half the matching diagonal element of the basis vectors, so
+it is the image that the approximate method of `vector` finds, and a pair beyond the cutoff
+in every image is given an image that is beyond the cutoff too. The results are then the
+same, without the search over 27 images for each pair, which made the force kernel about
+3 times slower.
+With a larger cutoff, which is reported as an issue when the system is set up, the exact
+images are kept.
+=#
+tile_boundary(sys) = tile_boundary(sys.boundary, sys.neighbor_finder.dist_cutoff)
+tile_boundary(boundary, dist_cutoff) = boundary
+
+function tile_boundary(b::TriclinicBoundary{3, T, C, false, I}, dist_cutoff) where {T, C, I}
+    if dist_cutoff < single_image_width(b) / 2
+        return TriclinicBoundary{3, T, C, true, I}(b.basis_vectors, b.α, b.β, b.γ,
+                        b.reciprocal_size, b.cot_bprojyz_cprojyz, b.cprojxy_x_over_z,
+                        b.cprojxy_y_over_z, b.cot_a_b)
+    else
+        return b
+    end
 end
 
 #=
@@ -747,7 +773,7 @@ function reorder_check_kernel!(coords_reordered, velocities_reordered, coords_va
     @inbounds if i <= N
         original_i = seq[i]
         c = coords[original_i]
-        coords_reordered[i] = c
+        coords_reordered[i] = reordered_coord(c, boundary)
         velocities_reordered[i] = velocities[original_i]
         max_1 = sq_displacement(c, ref_coords[original_i], boundary, F, dist_unit, T)
         if !isnothing(inner)
@@ -822,7 +848,7 @@ function launch_reorder_check!(buffers, sys, scratch::TileCheckScratch{T}, ref_c
                         buffers.velocities_reordered, sys.coords, sys.velocities,
                         buffers.reorder_seq, ref_coords, scratch.result, scratch.block_maxs_1,
                         scratch.block_maxs_2, scratch.counter,
-                        buffers.interacting_tiles_overflow, sys.boundary, F, dist_unit,
+                        buffers.interacting_tiles_overflow, tile_boundary(sys), F, dist_unit,
                         allowance, inner_args, Val(N), Val(T), Val(fused);
                         numgroups=n_groups, workgroupsize=tile_check_group_size)
     if !fused
@@ -1389,14 +1415,15 @@ function tiled_pairwise_forces!(buffers, sys, pairwise_inters, ::Val{needs_vir},
 end
 
 # If the check failed the kernel launched before it did nothing, and it is launched again
+# Without `reverse` the forces are left in `buffers.fs_mat_reordered`
 function finish_tiled_pairwise_forces!(buffers, sys, pairwise_inters, ::Val{needs_vir},
-                                       step_n) where needs_vir
+                                       step_n, reverse::Bool=true) where needs_vir
     nf = tiled_neighbor_finder(sys)
     r_cut2 = kernel_pair_cutoff_2(sys, pairwise_inters)
     launch_kernel! = () -> launch_force_kernel!(buffers, sys, pairwise_inters, r_cut2,
                                                 Val(needs_vir), step_n)
     finish_tile_check!(launch_kernel!, buffers, sys, nf, pairwise_inters, step_n, true)
-    reverse_reorder_forces_gpu!(buffers, sys)
+    reverse && reverse_reorder_forces_gpu!(buffers, sys)
     return buffers
 end
 
@@ -1445,6 +1472,15 @@ function finish_pairwise_forces_gpu!(buffers, sys::System{D, <:AbstractGPUArray}
                                      step_n) where {D, needs_vir}
     return finish_tiled_pairwise_forces!(buffers, sys, pairwise_inters, Val(needs_vir),
                                          step_n)
+end
+
+# The tiled forces are reordered back and added to the others as their units are applied
+function finish_pairwise_force_units_gpu!(fs, buffers, sys::System{D, <:AbstractGPUArray},
+                                          pairwise_inters, ::Nothing, ::Val{needs_vir},
+                                          step_n, accumulate::Val) where {D, needs_vir}
+    finish_tiled_pairwise_forces!(buffers, sys, pairwise_inters, Val(needs_vir), step_n,
+                                  false)
+    return reverse_reorder_force_units_gpu!(fs, buffers, sys, accumulate)
 end
 
 function pairwise_pe_loop_gpu!(pe_vec_nounits, buffers, sys::System{<:Any, <:AbstractGPUArray},
@@ -1514,7 +1550,7 @@ function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:
     N = length(sys.coords)
     args = (buffers.fs_mat_reordered, buffers.virial_slots, buffers.coords_reordered,
             buffers.velocities_reordered, buffers.atoms_reordered, Val(N), Val(r_cut2),
-            Val(sys.force_units), pairwise_inters, sys.boundary, step_n,
+            Val(sys.force_units), pairwise_inters, tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T), Val(TH),
             Val(D), Val(block_y), Val(W), Val(paired), Val(uses_vel),
             buffers.interacting_tiles_i,
@@ -1559,7 +1595,7 @@ function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
     N = length(sys.coords)
     args = (pe_vec_nounits, buffers.coords_reordered, buffers.velocities_reordered,
             buffers.atoms_reordered, Val(N), Val(r_cut2), Val(sys.energy_units),
-            pairwise_inters, sys.boundary, step_n,
+            pairwise_inters, tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(T), Val(TH), Val(D),
             Val(block_y), Val(W), Val(paired), Val(uses_vel), buffers.interacting_tiles_i,
             buffers.interacting_tiles_j, buffers.interacting_tiles_type,
@@ -1607,7 +1643,7 @@ function prune_interacting_tiles!(buffers, sys, N::Int)
             buffers.interacting_tiles_type, buffers.interacting_tiles_diag,
             Int32(buffers.num_pairs),
             buffers.coords_reordered, Val(N), Val(sys.neighbor_finder.dist_cutoff_2),
-            Val(n_blocks), sys.boundary, tile_exceptions(buffers, sys.neighbor_finder),
+            Val(n_blocks), tile_boundary(sys), tile_exceptions(buffers, sys.neighbor_finder),
             Val(prune_y), tile_sub_group_width(backend);
             numgroups=cld(buffers.num_pairs, prune_y), workgroupsize=TILE_WIDTH * prune_y)
         compact_interacting_tiles!(buffers)
@@ -1748,35 +1784,46 @@ end
 #=
 Whether to use the tree search rather than the all-pairs search, given the number of
 tiles found by the previous search, or 0 before the first search.
+It is used from the number of blocks set in the launch config of the system, see
+`autotune_tile_search!`, or else with `MOLLY_TILE_TREE_MIN_BLOCKS`, or else from the
+number given by `tile_tree_min_blocks_heuristic`.
+=#
+function use_tile_tree(sys, n_blocks, n_tiles_previous)
+    min_blocks = effective_tile_tree_min_blocks_override(tile_launch_config(sys))
+    if min_blocks === nothing
+        min_blocks = tile_tree_min_blocks_heuristic(sys, n_blocks, n_tiles_previous)
+    end
+    return n_blocks >= min_blocks
+end
+
+#=
+The number of blocks from which the tree search is expected to be faster than the
+all-pairs search.
 The all-pairs search takes time in proportion to the square of the number of blocks.
-Below about a million atoms there are too few blocks to keep the GPU busy with one work-item
+Below a few million atoms there are too few blocks to keep the GPU busy with one work-item
 walking the tree per block, so the time of the tree search and of the sort of its tiles
 depends less on the number of blocks than on the tiles per block, which set the length of
 each walk. The two take the same time at a number of blocks that grows with the square
-root of the tiles per block. Measured as the time per step on an RTX A6000 for liquid
-argon, water and protein in water with cutoffs of 0.7-2.0 nm, giving 40-260 tiles per
-block, it is 4,600-9,700 blocks for orthorhombic boxes and 3,200-5,400 blocks for
-truncated octahedra, where the box test costs more, see `boxes_within_cutoff`. The
-expressions below are within 10% of most of these and at most 35% above the rest, which
-costs at most 2% of the time per step since the searches take similar times there.
+root of the tiles per block. For Lennard-Jones fluids with a cutoff of 1.2 nm, giving
+45-125 tiles per block, the factor is about 5,200 for cubic boxes and 5,600-6,600 for
+triclinic ones on an RTX 5090, and about 3,300 for cubic boxes on an RTX A6000. The
+all-pairs search takes about the same time in a triclinic box as in a cubic one, but the
+tree search takes 20-50% longer. The factors below are between those of the two GPUs, so
+that the searches take similar times at the number of blocks given.
 Before the first search, the tiles per block of a solvated protein with a cutoff of
 1.2 nm are assumed.
 =#
-const TILE_TREE_BLOCKS_PER_SQRT_TILE = 750
-const TILE_TREE_BLOCKS_PER_SQRT_TILE_TRICLINIC = 470
+const TILE_TREE_BLOCKS_PER_SQRT_TILE = 4_000
+const TILE_TREE_BLOCKS_PER_SQRT_TILE_TRICLINIC = 5_000
 const TILE_TREE_DEFAULT_TILES_PER_BLOCK = 100
 
-function use_tile_tree(sys, n_blocks, n_tiles_previous)
-    min_blocks = env_override("MOLLY_TILE_TREE_MIN_BLOCKS")
-    if min_blocks === nothing
-        tiles_per_block = (n_tiles_previous > 0 ? n_tiles_previous / n_blocks :
-                                                  TILE_TREE_DEFAULT_TILES_PER_BLOCK)
-        blocks_per_sqrt_tile = (sys.boundary isa TriclinicBoundary ?
-                                TILE_TREE_BLOCKS_PER_SQRT_TILE_TRICLINIC :
-                                TILE_TREE_BLOCKS_PER_SQRT_TILE)
-        min_blocks = blocks_per_sqrt_tile * sqrt(tiles_per_block)
-    end
-    return n_blocks >= min_blocks
+function tile_tree_min_blocks_heuristic(sys, n_blocks, n_tiles_previous)
+    tiles_per_block = (n_tiles_previous > 0 ? n_tiles_previous / n_blocks :
+                                              TILE_TREE_DEFAULT_TILES_PER_BLOCK)
+    blocks_per_sqrt_tile = (sys.boundary isa TriclinicBoundary ?
+                            TILE_TREE_BLOCKS_PER_SQRT_TILE_TRICLINIC :
+                            TILE_TREE_BLOCKS_PER_SQRT_TILE)
+    return blocks_per_sqrt_tile * sqrt(tiles_per_block)
 end
 
 # The number of levels above the blocks and, for each of those levels `k`, the offset
@@ -1883,8 +1930,8 @@ function reorder_system_gpu!(buffers, sys, ::Val{reorder_atoms}) where reorder_a
     backend = get_backend(sys.coords)
     launch_kernel!(reorder_system_kernel!(backend, 256),
         buffers.coords_reordered, buffers.velocities_reordered, buffers.atoms_reordered,
-        sys.coords, sys.velocities, sys.atoms, buffers.reorder_seq, Val(reorder_atoms);
-        ndrange=N)
+        sys.coords, sys.velocities, sys.atoms, buffers.reorder_seq, tile_boundary(sys),
+        Val(reorder_atoms); ndrange=N)
     return nothing
 end
 
@@ -1900,6 +1947,18 @@ function reverse_reorder_forces_gpu!(buffers, sys::System{D}) where D
     launch_kernel!(reverse_reorder_forces_kernel!(backend, 256),
         buffers.fs_mat, buffers.fs_mat_reordered, buffers.reorder_seq, Val(D); ndrange=N)
     return nothing
+end
+
+# `reverse_reorder_forces_gpu!` followed by `apply_force_units_gpu!` from `buffers.fs_mat`
+#   to `fs` as one kernel, which saves a launch
+function reverse_reorder_force_units_gpu!(fs, buffers, sys::System{D, <:Any, T},
+                                          ::Val{accumulate}) where {D, T, accumulate}
+    N = length(sys)
+    backend = get_backend(sys.coords)
+    launch_kernel!(reverse_reorder_force_units_kernel!(backend, 256), fs, buffers.fs_mat,
+                   buffers.fs_mat_reordered, buffers.reorder_seq, Val(sys.force_units),
+                   Val(D), Val(T), Val(accumulate); ndrange=N)
+    return fs
 end
 
 #=
@@ -2088,12 +2147,26 @@ positions in `inv_reorder_seq`.
     inv_reorder_seq[reorder_seq[i]] = i
 end
 
+# The reordered coordinates of a triclinic box are wrapped into the brick of `aligned_coord`,
+#   which the atoms were ordered in. The atoms of a block are then close together as stored
+#   unless the block lies across a face of the brick, as `tile_single_image` needs, whereas
+#   coordinates in the triclinic cell split every block that lies across one of its faces.
+#   The tiled kernels only use the reordered coordinates for the displacements of pairs.
+#   With approximate images these do not depend on the image of each atom. The exact
+#   images are searched one lattice vector away from the coordinates given, which finds
+#   them for coordinates in the triclinic cell but not in the brick, so the coordinates
+#   are then kept as they are. That is only when the cutoff is too long for the kernels
+#   to use approximate images, see `tile_boundary`.
+@inline reordered_coord(c, boundary) = c
+@inline reordered_coord(c, boundary::TriclinicBoundary{<:Any, <:Any, <:Any, true}) =
+    aligned_coord(c, boundary)
+
 @kernel inbounds=true function reorder_system_kernel!(coords_reordered, velocities_reordered,
                         atoms_reordered, @Const(coords), @Const(velocities), @Const(atoms),
-                        @Const(seq), ::Val{reorder_atoms}) where reorder_atoms
+                        @Const(seq), boundary, ::Val{reorder_atoms}) where reorder_atoms
     i = @index(Global, Linear)
     original_i = seq[i]
-    coords_reordered[i] = coords[original_i]
+    coords_reordered[i] = reordered_coord(coords[original_i], boundary)
     velocities_reordered[i] = velocities[original_i]
     if reorder_atoms
         atoms_reordered[i] = atoms[original_i]
@@ -2393,21 +2466,22 @@ end
 end
 
 #=
-For the boundaries with a rectangular box, the displacements of the pairs of a tile can
-be found by subtracting the coordinates of atom i from those of atom j once the image of
-atom i closest to a reference point is taken, rather than by finding the minimum image of
-each pair, which takes several times as many instructions as the subtraction. With the
-reference point the first atom of block j, this gives the minimum image of every pair
-within the cutoff if the other atoms of block j are within `d` of it, with `d` plus the
-cutoff less than half the shortest side of the box. The nearer image of a pair beyond the
-cutoff can be missed, but the image used is then beyond the cutoff too.
+The displacements of the pairs of a tile can be found by subtracting the coordinates of
+atom i from those of atom j once the image of atom i closest to a reference point is
+taken, rather than by finding the minimum image of each pair, which takes several times as
+many instructions as the subtraction. With the reference point the first atom of block j,
+this gives the minimum image of every pair within the cutoff if the other atoms of block j
+are within `d` of it, with `d` plus the cutoff less than half the width `single_image_width`
+of the box. The nearer image of a pair beyond the cutoff can be missed, but the image used
+is then beyond the cutoff too.
 Returns whether this holds for the segment, `coords_j` being the atom of block j of this
 lane and `ref_j` the first one, and the image of atom i to use if so.
 The other boundaries use the minimum image of each pair.
 Called by every work-item of the segment, of a sub-group of width `W`.
 =#
 @inline function tile_single_image(coords_i, coords_j, ref_j,
-                                   boundary::Union{CubicBoundary, RectangularBoundary},
+                                   boundary::Union{CubicBoundary, RectangularBoundary,
+                                                   TriclinicBoundary{3}},
                                    ::Val{r_cut2}, ::Val{W}) where {r_cut2, W}
     return tile_single_image(coords_i, coords_j, ref_j, boundary, sqrt(r_cut2), Val(W))
 end
@@ -2417,8 +2491,9 @@ end
 #   of block j, so a vote over the sub-group gives the result rather than a reduction over
 #   the segment, and the result is uniform over the sub-group
 @inline function tile_single_image(coords_i, coords_j, ref_j,
-                                   boundary::Union{CubicBoundary, RectangularBoundary}, r_cut,
-                                   ::Val{W}, ::Val{paired}=Val(false)) where {W, paired}
+                                   boundary::Union{CubicBoundary, RectangularBoundary,
+                                                   TriclinicBoundary{3}},
+                                   r_cut, ::Val{W}, ::Val{paired}=Val(false)) where {W, paired}
     d2 = ustrip(sum(abs2, coords_j - ref_j))
     if !paired
         offset = Int32(TILE_WIDTH ÷ 2)
@@ -2427,10 +2502,7 @@ end
             offset >>= Int32(1)
         end
     end
-    # A plain comparison rather than `minimum`, which handles NaN and signed zeros with
-    #   several instructions per element on every tile
-    min_side = reduce((a, b) -> ifelse(a < b, a, b), boundary.side_lengths)
-    max_d = min_side / 2 - r_cut
+    max_d = single_image_width(boundary) / 2 - r_cut
     valid = max_d > zero(max_d) && d2 < ustrip(max_d^2)
     if paired
         valid = KI.sub_group_all(valid)
@@ -2441,10 +2513,49 @@ end
 @inline tile_single_image(coords_i, coords_j, ref_j, boundary, r_cut, ::Val,
                           ::Val=Val(false)) = (false, coords_i)
 
+#=
+A width of the box such that `image_closest` gives the minimum image of a point closer than
+half of it to the reference point, and no two images of a point are closer than it.
+For a rectangular box this is the shortest side.
+For a triclinic box, with `a` along x and `b` in the xy plane, it is the smallest of the
+diagonal elements `a_x`, `b_y` and `c_z`. The method of `vector` takes off the multiple of
+`c` that brings z within half of `c_z`, then that of `b` for y and that of `a` for x, so
+if the displacement to an image has each component within half of the matching diagonal
+element, that image is the one found. A lattice vector `k1 * a + k2 * b + k3 * c` is at least
+`c_z` long if `k3` is not zero, as only `c` has a z component, likewise at least `b_y`
+long if `k3` is zero and `k2` is not, and otherwise at least `a_x` long, so no lattice
+vector is shorter than the smallest element.
+A plain comparison is used rather than `minimum`, which handles NaN and signed zeros with
+several instructions per element on every tile.
+=#
+@inline function single_image_width(boundary::Union{CubicBoundary, RectangularBoundary})
+    return reduce((a, b) -> ifelse(a < b, a, b), boundary.side_lengths)
+end
+
+@inline function single_image_width(boundary::TriclinicBoundary{3})
+    a, b, c = boundary.basis_vectors
+    return ifelse(a[1] < b[2], ifelse(a[1] < c[3], a[1], c[3]), ifelse(b[2] < c[3], b[2], c[3]))
+end
+
 # The image of `c` closest to `p` in a rectangular box, which is `c` unless they are more
 #   than half a box side apart in a dimension
 @inline function image_closest(c, p, boundary::Union{CubicBoundary, RectangularBoundary})
     return image_closest_1D.(c, p, boundary.side_lengths)
+end
+
+# The image of `c` that `vector(p, c, boundary)` finds in a triclinic box, see
+#   `single_image_width`, as `c` minus a lattice vector so that `c` is unchanged when it
+#   is the image found
+@inline function image_closest(c, p, boundary::TriclinicBoundary{3, T}) where T
+    bv_a, bv_b, bv_c = boundary.basis_vectors
+    rs = boundary.reciprocal_size
+    dx, dy, dz = c - p
+    n3 = floor(dz * rs[3] + T(0.5))
+    dx, dy = dx - bv_c[1] * n3, dy - bv_c[2] * n3
+    n2 = floor(dy * rs[2] + T(0.5))
+    dx -= bv_b[1] * n2
+    n1 = floor(dx * rs[1] + T(0.5))
+    return c - bv_c * n3 - bv_b * n2 - bv_a * n1
 end
 
 @inline function image_closest_1D(c, p, side_length)

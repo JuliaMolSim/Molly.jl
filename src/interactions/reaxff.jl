@@ -460,7 +460,7 @@ when `smoothness_correction=false`.
 These three thresholds are dimensionless.
 
 `smoothness_correction=true` enables the Furman-Wales smoothness
-corrections to bond orders and energy terms ([Furman and Wales 2019](https://doi.org/10.1021/acs.jpclett.9b02810)).
+corrections to bond orders and energy terms ([Furman and Wales 2019](https://doi.org/10.1021/acs.jpclett.9b02810) and [Furman and Wales 2020](https://doi.org/10.1063/5.0013906)).
 The default is `false`.
 
 Use `System(coord_file_path, reaxff; ...)` to set up coordinates, neighbor finding,
@@ -484,7 +484,7 @@ end
 """
     System(coord_file_path::AbstractString, reaxff::ReaxFF; eem_tolerance=1e-6,
            eem_max_iterations=200, eem_float_type=Float64, initial_charges=nothing,
-           neighbor_skin=0.0, neighbor_auto_update=true, neighbor_refresh_n_steps=1,
+           dist_buffer=0.0, neighbor_auto_update=true, neighbor_refresh_n_steps=1,
            boundary=nothing, array_type=Array, velocities=nothing, units=true,
            loggers=(), strictness=:warn)
 
@@ -499,15 +499,15 @@ failure to converge raises an error. `initial_charges` contains the initial
 atomic partial charges in units of elementary charge and defaults to zeros. Its sum sets
 the total system charge that is conserved by charge equilibration.
 
-`neighbor_skin` is a non-negative distance added to the largest ReaxFF distance
+`dist_buffer` is a non-negative distance added to the largest ReaxFF distance
 cutoff. It accepts lengths with units; unitless values are interpreted as
-nanometers, regardless of `units`. Without a skin, the default, the neighbor list is
-rebuilt every step. With a positive skin and `neighbor_auto_update=true`, the list is
+nanometers, regardless of `units`. Without a buffer, the default, the neighbor list is
+rebuilt every step. With a positive buffer and `neighbor_auto_update=true`, the list is
 rebuilt only when the atoms have moved far enough since the last rebuild that a pair
 within the ReaxFF cutoffs could be missing from it. With `neighbor_auto_update=false`,
 `neighbor_refresh_n_steps` sets the scheduled neighbor finder rebuild interval and must
-be at least one. An interval greater than one requires a positive skin distance. Select
-a skin large enough to cover atomic motion between rebuilds.
+be at least one. An interval greater than one requires a positive buffer distance. Select
+a buffer large enough to cover atomic motion between rebuilds.
 
 `array_type` must match that specified in the ReaxFF instance. The boundary is read from the file
 unless `boundary` is supplied, and velocities default to zero. Supplied boundaries
@@ -529,7 +529,7 @@ function System(coord_file_path::AbstractString,
                 eem_max_iterations=200,
                 eem_float_type::Type{QT}=Float64,
                 initial_charges=nothing,
-                neighbor_skin=0.0,
+                dist_buffer=0.0,
                 neighbor_auto_update::Bool=true,
                 neighbor_refresh_n_steps::Integer=1,
                 boundary=nothing,
@@ -663,22 +663,22 @@ function System(coord_file_path::AbstractString,
     end
 
     # create neighbor finder
-    neighbor_skin_angstrom = if unit(neighbor_skin) == NoUnits
-        10 * neighbor_skin
+    dist_buffer_angstrom = if unit(dist_buffer) == NoUnits
+        10 * dist_buffer
     else
-        ustrip(u"Å", neighbor_skin)
+        ustrip(u"Å", dist_buffer)
     end
 
-    if neighbor_skin_angstrom < zero(neighbor_skin_angstrom)
-        throw(ArgumentError("neighbor_skin must be non-negative"))
+    if dist_buffer_angstrom < zero(dist_buffer_angstrom)
+        throw(ArgumentError("dist_buffer must be non-negative"))
     end
 
     if neighbor_refresh_n_steps < 1
         throw(ArgumentError("neighbor_refresh_n_steps must be at least 1"))
     end
 
-    if neighbor_refresh_n_steps > 1 && iszero(neighbor_skin_angstrom)
-        throw(ArgumentError("neighbor_refresh_n_steps > 1 requires a positive neighbor skin"))
+    if neighbor_refresh_n_steps > 1 && iszero(dist_buffer_angstrom)
+        throw(ArgumentError("neighbor_refresh_n_steps > 1 requires a positive dist_buffer"))
     end
 
     required_cutoff = max(
@@ -691,9 +691,9 @@ function System(coord_file_path::AbstractString,
         boundary_used,
         strictness,
     )
-    neighbor_list_cutoff = required_cutoff + T(neighbor_skin_angstrom)
-    # Without a skin the list is rebuilt every step, so the displacements are not tracked
-    auto_update = neighbor_auto_update && neighbor_skin_angstrom > zero(neighbor_skin_angstrom)
+    neighbor_list_cutoff = required_cutoff + T(dist_buffer_angstrom)
+    # Without a buffer the list is rebuilt every step, so the displacements are not tracked
+    auto_update = neighbor_auto_update && dist_buffer_angstrom > zero(dist_buffer_angstrom)
 
     if units
         far_dist_cutoff = uconvert(u"nm", neighbor_list_cutoff*u"Å")
@@ -1739,6 +1739,48 @@ end
 end
 
 
+# Increasing quintic tapering function used to smooth the SBO-to-SBO2 conversion
+@inline function smooth_sbo2(SBO::T) where {T}
+    x_min = T(-0.2)
+    x_max = T(2.2)
+
+    if SBO <= x_min
+        return zero(T), zero(T)
+    elseif SBO >= x_max
+        return T(2), zero(T)
+    end
+
+    width_inv = inv(x_max - x_min)
+    t = (SBO - x_min) * width_inv
+
+    value = 2 * t^3 * (10 - 15*t + 6*t^2)
+    derivative = 60 * t^2 * (1 - t)^2 * width_inv
+
+    return value, derivative
+end
+
+
+@inline function smooth_lone_pairs(Δ_e::T) where {T}
+    x = abs(Δ_e)
+    x_min = T(1.5)
+    x_max = T(2.3)
+
+    if x <= x_min
+        return zero(T), zero(T)
+    end
+
+    λ = T(0.8)
+    sin_x, cos_x = sincos(T(pi) * x)
+
+    value = (x - 1) / 2 + atan(λ * sin_x / (1 - λ * cos_x)) / T(pi)
+    derivative = (1 - λ^2) / (2 * (1 + λ^2 - 2*λ*cos_x))
+
+    taper, dtaper = smoothness_taper(x, x_min, x_max)
+
+    return -sign(Δ_e) * value * taper, -(derivative * taper + value * dtaper)
+end
+
+
 @inline function bond_order(
     atmp,
     bndp,
@@ -2555,8 +2597,9 @@ end
     Δ_lp,
     dn_lp_dΔi,
     S_dE_dΔ,
-    atom_energies::AbstractArray{T}
-) where T
+    atom_energies::AbstractArray{T},
+    ::Val{smoothness_correction},
+) where {T, smoothness_correction}
     i = @index(Global, Linear)
 
     is_float32 = T == Float32
@@ -2578,10 +2621,16 @@ end
         p_lp1 = genp.p_lp1
         p_lp2 = atmp_i.p_lp2
 
-        lp_arg1 = T(2.0) + Δ_e_mod2_i
-        lp_exp1 = exp(-p_lp1 * lp_arg1^2)
+        if smoothness_correction
+            n_lp_i, dn_lp_i = smooth_lone_pairs(Δ_e_i)
+        else
+            lp_arg1 = T(2.0) + Δ_e_mod2_i
+            lp_exp1 = exp(-p_lp1 * lp_arg1^2)
 
-        n_lp_i = -lp_trc + lp_exp1
+            n_lp_i = -lp_trc + lp_exp1
+            dn_lp_i = lp_exp1 * (T(2.0) * -p_lp1) * lp_arg1
+        end
+
         n_lp[i] = n_lp_i
 
         delta_lp_i = n_lp_opt - n_lp_i
@@ -2601,7 +2650,6 @@ end
             inv1 = inv(one(T) + exp(lp_exp2_arg))
         end
 
-        dn_lp_i = lp_exp1 * (T(2.0) * -p_lp1) * lp_arg1
         dn_lp_dΔi[i] = dn_lp_i
 
         dE_dΔi = p_lp2 * -dn_lp_i * inv1 * (one(T) + (one(T) - inv1) * T(75.0) * delta_lp_i)
@@ -2649,6 +2697,7 @@ function lone_pairs!(
         dn_lp_dΔi,
         S_dE_dΔ,
         atom_energies,
+        inter.smoothness_correction,
     )
 
     if is_gpu_backend(backend)
@@ -3109,7 +3158,7 @@ end
         SBO_sum = zero(T)
         SBO_prdt = one(T)
 
-        if Δ_e_mod2[j] >= 0
+        if !smoothness_correction && Δ_e_mod2[j] >= 0
             n_lp_ef = zero(T)
             dn_lp_dΔi_ef = zero(T)
         else
@@ -3131,7 +3180,9 @@ end
         dSBO_pref = SBO_prdt * T(8.0) * sbo_sm1
         dSBO_dΔj = (SBO_prdt - one(T)) * (one(T) + p_val8 * dn_lp_dΔi_ef)
 
-        if SBO <= zero(T)
+        if smoothness_correction
+            SBO2, dSBO2 = smooth_sbo2(SBO)
+        elseif SBO <= zero(T)
             SBO2 = zero(T)
             dSBO2 = zero(T)
         elseif SBO < 1.0
@@ -3859,12 +3910,13 @@ end
                                         sin_3ω = T(3.0) * sin_ω - T(4.0) * sin_ω^3
 
                                         sin_prod = sin_Θ_ijk * sin_Θ_jkl
+                                        sin_prod_tors = smoothness_correction ? sin_prod^3 : sin_prod
 
                                         tor_sum1 = T(2.0) - BO_π[idx_k, j] - f11
                                         tor_exp1 = exp(p_tor1 * tor_sum1^2)
                                         tor_V = T(0.5) * (V1 * (one(T) + cos_ω) + V2 * tor_exp1 * (one(T) - cos_2ω) + V3 * (one(T) + cos_3ω))
 
-                                        sin_prod_tor_V = sin_prod * tor_V
+                                        sin_prod_tor_V = sin_prod_tors * tor_V
                                         torsion_engy = f10 * sin_prod_tor_V
 
                                         if smoothness_correction
@@ -3890,7 +3942,7 @@ end
                                         Atomix.@atomic conj_energies[j] += conj_engy 
 
                                         # Write forces of E_tors and E_conj
-                                        dE_tors_pref = f10 * sin_prod * T(0.5) * V2 * tor_exp1 * (one(T) - cos_2ω) * p_tor1 * T(2.0) * tor_sum1
+                                        dE_tors_pref = f10 * sin_prod_tors * T(0.5) * V2 * tor_exp1 * (one(T) - cos_2ω) * p_tor1 * T(2.0) * tor_sum1
                                         dE_tors_dΔjk = dE_tors_pref * -df11_dΔjk
                                         
                                         Atomix.@atomic S_dE_dΔ[j] += dE_tors_dΔjk
@@ -3942,6 +3994,11 @@ end
                                         dE_tors_dΘijk = f10 * cos_ijk_sin_jkl * tor_V
                                         dE_tors_dΘjkl = f10 * sin_ijk_cos_jkl * tor_V
 
+                                        if smoothness_correction
+                                            dE_tors_dΘijk *= 3 * sin_prod^2
+                                            dE_tors_dΘjkl *= 3 * sin_prod^2
+                                        end
+
                                         dE_conj_pref = f12 * p_cot1 * conj_cos_2
                                         dE_conj_dΘijk = dE_conj_pref * cos_ijk_sin_jkl
                                         dE_conj_dΘjkl = dE_conj_pref * sin_ijk_cos_jkl
@@ -3969,7 +4026,7 @@ end
                                             group
                                         )
 
-                                        dE_tors_dω = f10 * sin_prod * T(0.5) * (
+                                        dE_tors_dω = f10 * sin_prod_tors * T(0.5) * (
                                                         V1 * -sin_ω + 
                                                         V2 * tor_exp1 * sin_2ω * T(2.0) +
                                                         V3 * -sin_3ω * T(3.0)

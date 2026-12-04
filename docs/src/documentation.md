@@ -230,7 +230,7 @@ On AMD GPUs with 64-wide wavefronts the tiled pairwise kernels of [`GPUNeighborF
 The number of GPU threads used for the GPU kernels can be tuned with the environmental variables `MOLLY_GPUNTHREADS_PAIRWISE`, `MOLLY_GPUNTHREADS_SPECIFIC`, `MOLLY_GPUNTHREADS_DISTANCENF`, `MOLLY_GPUNTHREADS_CELLLIST`, `MOLLY_GPUNTHREADS_COPY`, `MOLLY_GPUNTHREADS_IMPLICIT` and `MOLLY_GPUTILES_IMPLICIT`.
 In general these should only be changed if GPU memory errors occur on smaller GPUs.
 
-For the tiled kernels used with [`GPUNeighborFinder`](@ref), users can explicitly call [`optimize_tile_launch_config!`](@ref) on a system prior to a simulation. This will benchmark various launch configurations for the pairwise force and energy kernels and store the optimal parameters in the system, caching them for systems of the same type, size and box on the same device. Users can also manually override the kernel parameters by setting the environment variables `MOLLY_TILE_FORCE_BLOCK_Y`, `MOLLY_TILE_ENERGY_BLOCK_Y`, `MOLLY_TILE_THREADS_X`, `MOLLY_TILE_THREADS_Y` and, on CUDA, `MOLLY_TILE_FORCE_MAXREGS`.
+For the tiled kernels used with [`GPUNeighborFinder`](@ref), users can explicitly call [`optimize_tile_launch_config!`](@ref) on a system prior to a simulation. This will benchmark various launch configurations for the pairwise force and energy kernels and store the optimal parameters in the system, caching them for systems of the same type, size and box on the same device. Users can also manually override the kernel parameters by setting the environment variables `MOLLY_TILE_FORCE_BLOCK_Y`, `MOLLY_TILE_ENERGY_BLOCK_Y`, `MOLLY_TILE_THREADS_X`, `MOLLY_TILE_THREADS_Y`, `MOLLY_TILE_TREE_MIN_BLOCKS` (the number of blocks of 32 atoms from which the tree search for interacting tiles is used instead of the search over all pairs) and, on CUDA, `MOLLY_TILE_FORCE_MAXREGS`.
 
 ## Simulating diatomic molecules
 
@@ -659,8 +659,8 @@ This example simulates solvated ubiquitin (PDB ID: 1UBQ) in the isothermal-isoba
 
 It runs on a NVIDIA GPU at 300 K and 1 bar, using a Nosé–Hoover thermostat and an isotropic Monte Carlo barostat. 
 Since ReaxFF does not currently implement the virial, the Monte Carlo barostat is required for pressure coupling.
-In addition, when using the Monte Carlo barostat without a neighbor finder skin, which is the default for ReaxFF, the `trial_find_neighbors` field must be set to `true` in order to refresh the neighbors when a trial attempt changes the atomic coordinates.
-With a skin given by `neighbor_skin`, the neighbor finder rebuilds the list only when needed, including for trial attempts.
+In addition, when using the Monte Carlo barostat without a neighbor finder buffer distance, which is the default for ReaxFF, the `trial_find_neighbors` field must be set to `true` in order to refresh the neighbors when a trial attempt changes the atomic coordinates.
+With a buffer distance given by `dist_buffer`, the neighbor finder rebuilds the list only when needed, including for trial attempts.
 
 ```julia
 using Molly
@@ -717,7 +717,7 @@ simulate!(sys, simulator, 4_000_000)    # 1 ns
 
 ReaxFF uses several cutoffs in its functional forms for bond-orders and distances to limit the number of interactions that require evaluating, therefore saving computation. 
 However, abrupt truncation at these various cutoffs introduces discontinuities in the potential energy and forces, which can result in poor energy conservation and other issues. 
-This implementation provides an optional flag to turn on the smoothness correction based on [Furman and Wales (2019)](https://doi.org/10.1021/acs.jpclett.9b02810), which applies seventh-order polynomial tapering functions to bond orders and selected bonded energy contributions near their cutoffs.
+This implementation provides an optional flag to turn on the smoothness correction based on [Furman and Wales (2019)](https://doi.org/10.1021/acs.jpclett.9b02810) and [Furman and Wales 2020](https://doi.org/10.1063/5.0013906). This includes seventh-order polynomial tapering functions applied to bond orders and selected bonded energy contributions near their cutoffs, smooth lone-pair and SBO-to-SBO2 functions, and a cubic torsion bending factor.
 
 Enable the correction by setting `smoothness_correction=true` when constructing the `ReaxFF` interaction, before creating the `System`. The default is `false`.
 
@@ -730,7 +730,6 @@ reaxff = ReaxFF(
 )
 ```
 
-In this implementation, this smoothness correction smooths the uncorrected bond-order components and applies tapering to the valence-angle, penalty, conjugation, torsion, hydrogen-bond, and C–O triple-bond correction ReaxFF energy terms. 
 The same force-field parameter file is used, but enabling the correction changes the evaluated energies and forces near the affected cutoffs.
 More details about the implementation of this correction can be found in the [Furman-Wales smoothness correction](@ref) section of the developer documentation.
 

@@ -2566,7 +2566,8 @@ step on the schedule of the neighbor finder, after the coordinates are updated a
 the interactions evaluated once per outer step.
 Interactions evaluated more often then use these neighbors throughout the next outer
 step, so if any pairwise interactions are evaluated more than once per outer step the
-neighbor finder should use a skin sufficient to cover atomic motion over an outer step.
+neighbor finder should use a buffer distance sufficient to cover atomic motion over
+an outer step.
 
 # Arguments
 - `dt::T`: the outer time step of the simulation.
@@ -2624,7 +2625,8 @@ step on the schedule of the neighbor finder, after the coordinates are updated a
 the interactions evaluated once per outer step.
 Interactions evaluated more often then use these neighbors throughout the next outer
 step, so if any pairwise interactions are evaluated more than once per outer step the
-neighbor finder should use a skin sufficient to cover atomic motion over an outer step.
+neighbor finder should use a buffer distance sufficient to cover atomic motion over
+an outer step.
 
 # Arguments
 - `dt::T`: the outer time step of the simulation.

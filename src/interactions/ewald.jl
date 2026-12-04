@@ -2337,7 +2337,7 @@ function interpolate_force_batch!(Fs, charge_grid::AbstractArray{T, 4}, grid_ind
 
     n_atoms = length(atoms)*order
     n_batches = size(charge_grid, 4)
-    Fs_flat = to_device(zeros(T, n_batches, length(atoms)*3), AT)
+    Fs_flat = KernelAbstractions.zeros(backend, T, n_batches, length(atoms) * 3)
 
     kernel! = interpolate_force_kernel_batch!(backend, n_threads_gpu)
     kernel!(Fs_flat, charge_grid, grid_indices, bsplines_θ, bsplines_dθ, recip_box_nou,

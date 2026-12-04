@@ -125,11 +125,16 @@ backends a kernel with a static workgroup size is launched as KernelAbstractions
 it, but keeping the compiled kernel rather than looking it up at every launch, see
 `cached_kernel_function`. The kernels for which `kernel_fastmath` is `true` are compiled
 with fast math on backends that support it, see `fastmath_backend`.
+The arguments are given as `Vararg{Any, N}` so that the method is specialised on them.
+Julia does not specialise on plain varargs that are only passed on, which leaves a dynamic
+call with the argument types looked up at every launch.
 =#
-@inline launch_kernel!(kernel!, args...; ndrange) = kernel!(args...; ndrange=ndrange)
+@inline function launch_kernel!(kernel!, args::Vararg{Any, N}; ndrange) where N
+    return kernel!(args...; ndrange=ndrange)
+end
 
 function launch_kernel!(obj::KernelAbstractions.Kernel{<:Any, <:KernelAbstractions.NDIteration.StaticSize},
-                        args...; ndrange)
+                        args::Vararg{Any, N}; ndrange) where N
     backend = KernelAbstractions.backend(obj)
     # The launches of the CPU backend run the workgroups that cover the ndrange without
     #   bounds checks, which needs its own launch
@@ -442,6 +447,18 @@ end
 
 finish_pairwise_forces_gpu!(buffers, sys, pairwise_inters, neighbors, needs_vir,
                             step_n) = buffers
+
+#=
+`finish_pairwise_forces_gpu!` followed by `apply_force_units_gpu!` from `buffers.fs_mat` to
+`fs`, adding to `fs` if `accumulate`. The tiled path does both in one kernel.
+=#
+function finish_pairwise_force_units_gpu!(fs, buffers, sys::System{D, <:Any, T},
+                                          pairwise_inters, neighbors, needs_vir, step_n,
+                                          accumulate::Val) where {D, T}
+    finish_pairwise_forces_gpu!(buffers, sys, pairwise_inters, neighbors, needs_vir, step_n)
+    return apply_force_units_gpu!(fs, buffers.fs_mat, sys.force_units, Val(D), Val(T),
+                                  accumulate)
+end
 
 @kernel inbounds=true function pairwise_force_kernel_nl!(fs_mat, vir, @Const(coords),
                                            @Const(velocities), @Const(atoms),
@@ -1112,6 +1129,25 @@ end
         orig_idx = seq[i]
         for d in 1:D
             fs_mat[d, orig_idx] += fs_reordered[d, i]
+        end
+    end
+end
+
+# `reverse_reorder_forces_kernel!` and `apply_force_units_kernel!` in one kernel: the forces
+#   of `fs_mat` and the reordered forces of `fs_reordered` are added and written to `fs` with
+#   units, each atom once as `seq` is a permutation
+@kernel inbounds=true function reverse_reorder_force_units_kernel!(fs, @Const(fs_mat),
+                                @Const(fs_reordered), @Const(seq), ::Val{force_units},
+                                ::Val{D}, ::Val{T},
+                                ::Val{accumulate}) where {force_units, D, T, accumulate}
+    i = @index(Global, Linear)
+    if i <= length(seq)
+        atom_i = seq[i]
+        f = SVector{D, T}(ntuple(dim -> fs_mat[dim, atom_i] + fs_reordered[dim, i], Val(D)))
+        if accumulate
+            fs[atom_i] += apply_force_units_gpu(f, Val(force_units))
+        else
+            fs[atom_i] = apply_force_units_gpu(f, Val(force_units))
         end
     end
 end

@@ -779,7 +779,7 @@ end
             array_type=AT,
         )
         sys_skin = System(joinpath(reaxff_dir, "data", "methane_oxidation.pdb"), reaxff_skin;
-                          boundary=boundary, array_type=AT, neighbor_skin=0.1u"nm")
+                          boundary=boundary, array_type=AT, dist_buffer=0.1u"nm")
         nf_skin = sys_skin.neighbor_finder
         @test nf_skin.auto_update
         required = Molly.neighbor_cutoff(reaxff_skin)
