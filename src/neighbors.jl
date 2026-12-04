@@ -856,10 +856,11 @@ end
 
 """
     GPUNeighborFinder(; n_atoms, dist_cutoff, excluded_pairs=(), special_pairs=(),
-                      auto_update=true, n_steps=10, array_type, initialized=false,
-                      strictness=:warn)
+                      auto_update=true, n_steps=10, array_type,
+                      initialized=false, strictness=:warn)
     GPUNeighborFinder(; eligible, dist_cutoff, special=nothing, auto_update=true,
-                      n_steps=10, array_type=nothing, initialized=false, strictness=:warn)
+                      n_steps=10, array_type=nothing, initialized=false,
+                      strictness=:warn)
 
 Neighbor finder for GPU systems that uses Molly's tiled pairwise kernels.
 These need a KernelAbstractions backend that supports atomics and sub-groups of 32
@@ -870,8 +871,9 @@ the kernels use are enabled by the Metal extension of Molly.
 
 See [Eastman and Pande 2010](https://doi.org/10.1002/jcc.21413).
 `GPUNeighborFinder` does not materialize a conventional per-atom neighbor list.
-Instead, the tiled pairwise force and energy paths reorder atoms on a Morton
-curve and build a compact list of interacting 32x32 tiles directly on the device.
+Instead, the tiled pairwise force and energy paths reorder atoms along the space-filling
+Hilbert curve, so that blocks of 32 consecutive atoms are close in space, and build a
+compact list of interacting 32x32 tiles directly on the device.
 The exclusions and special pairs are read from per-atom sparse lists inside the
 tiles that contain them, so the memory used grows linearly with the number of
 atoms.
@@ -904,11 +906,11 @@ The exceptions are stored in the `eligible` and `special` fields as
   that use the special interaction path, for example 1-4 atoms.
 - `auto_update=true`: whether to refresh the tile list only when the atoms have moved
   far enough since the last refresh that a pair within the cutoff of the pairwise
-  interactions could be missing, in which case `n_steps` is ignored. The Morton order
+  interactions could be missing, in which case `n_steps` is ignored. The atom order
   is recomputed at the same time.
-- `n_steps=10`: with `auto_update=false`, the number of steps between Morton reorder
+- `n_steps=10`: with `auto_update=false`, the number of steps between reorder
   and tile-list refresh passes. A forced rebuild, for example after a barostat changes
-  the coordinates, refreshes the tile list without changing the Morton order. The
+  the coordinates, refreshes the tile list without changing the atom order. The
   buffer distance should then be larger than the distance an atom can move in that
   time.
 - `array_type`: the array type used to store the excluded and special pairs on
@@ -1071,7 +1073,7 @@ end
 # The interacting tile list is built within the tiled pairwise kernels, so this only records
 #   that it is due to be rebuilt, at the same points as the other neighbor finders rebuild
 #   their lists
-# With auto_update=false the Morton order is recomputed as well every `n_steps` steps,
+# With auto_update=false the atom order is recomputed as well every `n_steps` steps,
 #   whereas a forced rebuild only refreshes the tiles since the order is still close to
 #   optimal
 # With auto_update=true the kernels decide when to rebuild by checking the displacements,

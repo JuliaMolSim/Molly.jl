@@ -265,9 +265,9 @@ end
                     buffers.box_maxs,
                     buffers.tree_mins,
                     buffers.tree_maxs,
-                    buffers.morton_seq,
-                    buffers.morton_seq_buffer_1,
-                    buffers.morton_seq_inv,
+                    buffers.reorder_seq,
+                    buffers.reorder_codes,
+                    buffers.reorder_seq_inv,
                     buffers.excluded_pos,
                     buffers.special_pos,
                     buffers.block_exc_min,
@@ -362,8 +362,8 @@ end
         end
 
         @testset "Triclinic Boundary with negative off-diagonal components" begin
-            # Wrapped coordinates can be negative in these boxes, which the Morton ordering
-            #   and the block bounds of the tile search have to handle
+            # Wrapped coordinates can be negative in these boxes, which the ordering along
+            #   the Hilbert curve and the block bounds of the tile search have to handle
             T = Float64
             d = T(4.0)
             boundaries = (
@@ -607,7 +607,7 @@ end
                     @test Molly.tile_boundary(boundary, prevfloat(half_width)) isa
                                     TriclinicBoundary{<:Any, <:Any, <:Any, true}
                     # Coordinates moved by lattice vectors give the same forces, since the
-                    #   Morton order and the block bounds wrap them into the box
+                    #   atom order and the block bounds wrap them into the box
                     coords_shifted = [c + B * SVector{3, T}(rand(rng, -2:2), rand(rng, -2:2),
                                                            rand(rng, -2:2)) for c in coords]
                     gpu_sys_shifted = System(gpu_sys; coords=AT(coords_shifted))
