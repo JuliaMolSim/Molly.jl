@@ -433,9 +433,13 @@ function apply_position_constraints!(sys::System{D},
                                              sys.coords, ms, sys.boundary, cl, context)
         end
     end
-    check_settle_error!(ca, strictness)
+    # A graph of these kernels leaves this out, see `check_constraint_errors!`
+    graph_capturing() || check_settle_error!(ca, strictness)
     return sys
 end
+
+graph_capturable(::SETTLE) = true
+check_constraint_errors!(ca::SETTLE, strictness) = check_settle_error!(ca, strictness)
 
 # The velocity step of SETTLE solves the 3x3 linear system for the constraint forces of the
 #   triangle exactly (eq. B1 of Miyamoto and Kollman 1992), which is what the RATTLE solve

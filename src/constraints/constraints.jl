@@ -735,6 +735,24 @@ end
 
 constraint_virial_integrator_factor(sim) = 1
 
+#=
+Whether the methods of a constraint algorithm only launch device work on the GPU when no
+virial is found, so that they can be replayed as a GPU graph, see `replay!`. Host work they
+do on every step instead goes in `check_constraint_errors!`, which is called after a
+replayed graph. Graphs are not used with constraints for which this is `false`.
+=#
+graph_capturable(ca) = false
+
+# The host part of applying the constraints, for when the kernels were replayed as a graph
+function check_constraint_errors!(sys::System, strictness)
+    for ca in sys.constraints
+        check_constraint_errors!(ca, strictness)
+    end
+    return sys
+end
+
+check_constraint_errors!(ca, strictness) = nothing
+
 function position_constraint_virial_scale(sys, buffers, dt)
     e_unit = unit(eltype(buffers.constraint_virial))
     if e_unit == NoUnits

@@ -1751,6 +1751,8 @@ function apply_velocity_constraints!(sys::System, ca::LINCS; context=nothing,
     return sys
 end
 
+graph_capturable(::LINCS) = true
+
 function check_position_constraints(sys::System{<:Any, <:Any, FT}, ca::LINCS) where FT
     err_unit = unit(eltype(eltype(sys.coords)))
     if err_unit != unit(ca.dist_tolerance)

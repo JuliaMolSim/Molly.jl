@@ -321,3 +321,295 @@ end
         end
     end
 end
+
+# Gives a hydrogen of a water molecule a velocity out of the plane of the molecule after a
+#   step, so that the next drift of 0.002 ps moves it 0.3 nm away from the settled molecule
+struct DistortWaterAt
+    step_n::Int
+    oxygen::Int
+end
+
+function Molly.shortcut_sim(d::DistortWaterAt, sys, buffers, neighbors, step_n; kwargs...)
+    if step_n == d.step_n
+        coords, vels = from_device(sys.coords), from_device(sys.velocities)
+        o, h1, h2 = coords[d.oxygen], coords[d.oxygen + 1], coords[d.oxygen + 2]
+        normal = normalize(cross(ustrip.(vector(o, h1, sys.boundary)),
+                                 ustrip.(vector(o, h2, sys.boundary))))
+        vels[d.oxygen + 1] += 150 * normal * unit(vels[1][1])
+        copyto!(sys.velocities, vels)
+    end
+    return false
+end
+
+# Stands in for a system whose arrays and boundary are replaced between calls of `replay!`
+mutable struct FakeSystem{C}
+    coords::C
+    velocities::C
+    atoms::C
+    boundary::Any
+end
+
+# A backend whose "graphs" run the function when launched, to test which calls of
+#   `replay!` capture, without a GPU. A graph keeps the boundary of the system it was
+#   captured with, and launching it with another boundary is counted as stale.
+mutable struct FakeGraphBackend
+    n_captures::Int
+    fail_with::Any
+    sys::Any
+    n_stale::Int
+end
+
+FakeGraphBackend(n_captures, fail_with) = FakeGraphBackend(n_captures, fail_with, nothing, 0)
+
+struct FakeCaptureError <: Exception end
+
+Molly.supports_step_graphs(::FakeGraphBackend) = true
+Molly.is_capture_error(::FakeGraphBackend, e) = e isa FakeCaptureError
+function Molly.launch_step_graph(backend::FakeGraphBackend, (f, boundary))
+    boundary === backend.sys.boundary || (backend.n_stale += 1)
+    f()
+end
+
+function Molly.capture_step_graph(backend::FakeGraphBackend, f, graph)
+    isnothing(backend.fail_with) || throw(backend.fail_with)
+    backend.n_captures += 1
+    return (f, backend.sys.boundary)
+end
+
+@testset "GPU step graph bookkeeping" begin
+    # The boundary stands for anything of the system that a graph keeps
+    sys = FakeSystem([0.0], [0.0], [0.0], 1)
+    backend = FakeGraphBackend(0, nothing, sys, 0)
+    graphs = Molly.new_step_graphs(backend, sys, false)
+    n_calls = Ref(0)
+    count_call() = (n_calls[] += 1; nothing)
+    function replay_with_boundary(boundary, n)
+        sys.boundary = boundary
+        for _ in 1:n
+            Molly.replay!(count_call, graphs)
+        end
+        return backend.n_captures
+    end
+    m = Molly.graph_min_uses
+    # Captured on the second call, not the first
+    @test replay_with_boundary(1, 1) == 0
+    @test replay_with_boundary(1, m + 1) == 1
+    # Captured again at once as the last boundary was used often, not when boundaries are
+    #   used fewer than `graph_min_uses` times, and then on that use of a boundary kept
+    @test replay_with_boundary(2, m - 1) == 2
+    @test replay_with_boundary(3, m - 1) == 2
+    @test replay_with_boundary(3, 1) == 3
+    # After boundaries used too seldom for a graph to pay off, graphs are no longer used
+    n_short = Molly.graph_max_short_states
+    @test replay_with_boundary(4, m - 1) == 4
+    for b in 5:(4 + n_short)
+        @test replay_with_boundary(b, m - 1) == 4
+    end
+    @test graphs.off[]
+    @test replay_with_boundary(100, 2 * m) == 4
+    @test n_calls[] == 1 + (m + 1) + 2 * (m - 1) + 1 + (n_short + 1) * (m - 1) + 2 * m
+    # A graph of an old boundary is never launched
+    @test backend.n_stale == 0
+
+    # If the kernels can not be captured they are launched one by one, with a warning
+    backend = FakeGraphBackend(0, FakeCaptureError())
+    graphs = Molly.new_step_graphs(backend, sys, false)
+    n_calls[] = 0
+    @test_logs (:warn, r"could not be captured") match_mode=:any for _ in 1:4
+        Molly.replay!(count_call, graphs)
+    end
+    @test n_calls[] == 4
+    # Other errors are not hidden
+    graphs = Molly.new_step_graphs(FakeGraphBackend(0, ErrorException("bug")), sys, false)
+    Molly.replay!(count_call, graphs)
+    @test_throws ErrorException Molly.replay!(count_call, graphs)
+end
+
+# The graphs of `replay!`, only for backends that have them
+function test_replay(AT, T)
+    # A graph is kept for each set of arguments, so a scalar argument is not frozen
+    x = AT(zeros(SVector{3, T}, 10))
+    fake_sys = (coords=x, velocities=x, atoms=x, boundary=CubicBoundary(T(1)))
+    backend = Molly.get_backend(x)
+    graphs = Molly.new_step_graphs(backend, fake_sys, false)
+    add!(x, a) = (x .+= (SVector{3, T}(a, a, a),))
+    for _ in 1:4
+        Molly.replay!(add!, graphs, x, T(1))
+        Molly.replay!(add!, graphs, x, T(10))
+    end
+    @test all(==(SVector{3, T}(44, 44, 44)), from_device(x))
+
+    # A graph is captured again when an array of the system is replaced, also one that the
+    #   graph takes from the system rather than as an argument
+    for field in (:coords, :velocities, :atoms)
+        fake = FakeSystem(AT(zeros(SVector{3, T}, 10)), AT(zeros(SVector{3, T}, 10)),
+                          AT(zeros(SVector{3, T}, 10)), nothing)
+        graphs = Molly.new_step_graphs(backend, fake, false)
+        add_to!() = (getfield(fake, field) .+= (SVector{3, T}(1, 0, 0),); nothing)
+        for _ in 1:4
+            Molly.replay!(add_to!, graphs)
+        end
+        new_array = AT(zeros(SVector{3, T}, 10))
+        setfield!(fake, field, new_array)
+        for _ in 1:5
+            Molly.replay!(add_to!, graphs)
+        end
+        @test all(==(SVector{3, T}(5, 0, 0)), from_device(new_array))
+    end
+
+    # A value that changes on the host but not in the arguments is frozen in the graph,
+    #   which the check finds
+    graphs = Molly.new_step_graphs(backend, fake_sys, true)
+    host_value = Ref(T(0))
+    add_host!(x) = (host_value[] += 1; x .+= (SVector{3, T}(host_value[], 0, 0),))
+    Molly.replay!(add_host!, graphs, x)
+    Molly.replay!(add_host!, graphs, x)
+    @test_throws ErrorException Molly.replay!(add_host!, graphs, x)
+end
+
+# A removal of the CM motion without graphs between launches of a graph of it, as on the
+#   steps that find the constraint virial, does not leave momentum behind
+function test_replay_cm_removal(AT, T, atoms, coords, vels, boundary, n_atoms)
+    sys = System(atoms=AT(atoms), coords=AT(coords), velocities=AT(vels),
+                 boundary=boundary, force_units=NoUnits, energy_units=NoUnits)
+    cm_graphs = Molly.new_step_graphs(Molly.get_backend(sys.coords), sys, false)
+    remove_cm!() = Molly.remove_CM_motion!(sys)
+    add_momentum!() = (sys.velocities .+= (SVector{3, T}(1, 2, 3),))
+    Molly.replay!(remove_cm!, cm_graphs)
+    Molly.replay!(remove_cm!, cm_graphs)
+    add_momentum!()
+    Molly.remove_CM_motion!(sys)
+    add_momentum!()
+    Molly.replay!(remove_cm!, cm_graphs)
+    @test norm(sum(from_device(sys.velocities))) < 1e-3 * n_atoms
+end
+
+@testset "GPU step graphs" begin
+    for AT in array_list_metal[2:end]
+        Molly.uses_gpu_neighbor_finder(AT) || continue
+        T = Molly.default_float_type(AT, Float64)
+        # Only some backends have GPU graphs, on the others `gpu_graphs` does nothing
+        has_graphs = Molly.supports_step_graphs(Molly.get_backend(AT(zeros(T, 1))))
+        if has_graphs
+            test_replay(AT, T)
+        end
+
+        # Trajectories with graphs match those without, through rebuilds of the tile list
+        n_atoms = 300
+        boundary = CubicBoundary(T(3.0))
+        coords = place_atoms(n_atoms, boundary; min_dist=T(0.25), rng=Xoshiro(11))
+        rng = Xoshiro(12)
+        vels = [SVector{3, T}(randn(rng, T, 3)) for _ in 1:n_atoms]
+        atoms = [Atom(index=i, mass=T(1.0), charge=T(0.0), σ=T(0.3), ϵ=T(1.0))
+                 for i in 1:n_atoms]
+        # Every 2 steps all removals use the same graph, which needs the buffer zeroed, and
+        #   every 3 steps the removal changes which graph is needed
+        for remove_CM_motion in (1, 2, 3)
+            runs = map((false, true)) do use_graphs
+                sys = System(atoms=AT(atoms), coords=AT(coords), velocities=AT(vels),
+                             boundary=boundary,
+                             pairwise_inters=(LennardJones(cutoff=DistanceCutoff(T(1.0))),),
+                             # Adds momentum, so that the removal of the CM motion matters
+                             general_inters=(ConstantForceInter(SVector{3, T}(1, 2, 3), true),),
+                             neighbor_finder=GPUNeighborFinder(n_atoms=n_atoms,
+                                                    dist_cutoff=T(1.1), array_type=AT),
+                             force_units=NoUnits, energy_units=NoUnits)
+                simulate!(sys, VelocityVerlet(dt=T(0.002), remove_CM_motion=remove_CM_motion),
+                          300; gpu_graphs=use_graphs)
+                return from_device(sys.coords), from_device(sys.velocities)
+            end
+            (c1, v1), (c2, v2) = runs
+            @test maximum(norm.(vector.(c1, c2, (boundary,)))) < 1e-3
+            @test maximum(norm.(v1 .- v2)) < 1e-2
+            @test norm(sum(v2)) < 1e-3 * n_atoms
+        end
+        has_graphs && test_replay_cm_removal(AT, T, atoms, coords, vels, boundary, n_atoms)
+
+        # Graphs of the steps with SETTLE (water) and LINCS (bonds to hydrogen) give the same
+        #   coordinates and velocities as launching the kernels one by one at every step,
+        #   with the pressure, and so the constraint virial, found every 5 steps
+        ff = MolecularForceField(joinpath.(ff_dir, ["tip3p_standard.xml", "benzene.xml"])...)
+        solvated(; constraints=:hbonds, rigid_water=true, kwargs...) = System(
+                    joinpath(data_dir, "benzene_solv.pdb"), ff; array_type=AT, float_type=T,
+                    center_coords=false, constraints=constraints, rigid_water=rigid_water,
+                    kwargs...)
+        # Runs long enough for graphs to be used
+        n_steps = Molly.graph_min_steps + 20
+        sys = solvated(loggers=(pressure=PressureLogger(5),))
+        @test Set(nameof.(typeof.(values(sys.constraints)))) == Set((:SETTLE, :LINCS))
+        random_velocities!(sys, 300.0u"K"; rng=Xoshiro(13))
+        for remove_CM_motion in (1, 2, 3)
+            sim = VelocityVerlet(dt=T(0.002)u"ps", remove_CM_motion=remove_CM_motion)
+            simulate!(sys, sim, n_steps; gpu_graphs=:check)
+        end
+
+        # The same without `:check`, which redoes host work that a graph leaves out, so
+        #   the pressures show whether the virial steps do it. The interval is odd, so that
+        #   the virial steps are on both of the two sets of force arrays.
+        pressures = map((false, true)) do use_graphs
+            sys = solvated(loggers=(pressure=PressureLogger(5),))
+            random_velocities!(sys, 300.0u"K"; rng=Xoshiro(13))
+            simulate!(sys, VelocityVerlet(dt=T(0.002)u"ps"), n_steps + 10;
+                      gpu_graphs=use_graphs)
+            return values(sys.loggers.pressure)
+        end
+        @test length(pressures[2]) == length(pressures[1])
+        p_ref = maximum(norm, ustrip.(pressures[1]))
+        @test maximum(norm.(ustrip.(pressures[2]) .- ustrip.(pressures[1]))) < 1e-2 * p_ref
+
+        # A water molecule that SETTLE can not settle is reported with graphs, by the host
+        #   part of SETTLE that is run after a graph
+        sim = VelocityVerlet(dt=T(0.002)u"ps")
+        sys = solvated()
+        random_velocities!(sys, 300.0u"K"; rng=Xoshiro(13))
+        water = findfirst(ad -> ad.res_name == "HOH", sys.atoms_data)
+        distort = DistortWaterAt(Molly.graph_min_steps + 5, water)
+        @test_logs (:warn, r"too distorted") match_mode=:any simulate!(sys, sim, n_steps;
+                                    gpu_graphs=true, shortcut=distort)
+
+        # Virtual sites (TIP4P), which are placed between the graphs
+        ff_tip4p = MolecularForceField(joinpath(ff_dir, "tip4pfb.xml"))
+        runs = map((false, true)) do use_graphs
+            sys = System(joinpath(data_dir, "tip4pew.pdb"), ff_tip4p; array_type=AT,
+                         float_type=T, center_coords=false, constraints=:hbonds,
+                         rigid_water=true, nonbonded_method=SetupCoulombReactionField())
+            random_velocities!(sys, 300.0u"K"; rng=Xoshiro(13))
+            simulate!(sys, sim, n_steps; gpu_graphs=use_graphs)
+            return from_device(sys.coords), sys.boundary
+        end
+        (c1, box), (c2, _) = runs
+        @test maximum(norm.(vector.(c1, c2, (box,)))) < 1e-3u"nm"
+
+        # With a thermostat and a barostat, whose steps change the velocities and the
+        #   boundary on the host, so that the graphs are captured again
+        sys = solvated()
+        random_velocities!(sys, 300.0u"K"; rng=Xoshiro(13))
+        boundary_start = sys.boundary
+        # The barostat acts seldom enough for the graphs to be captured again after it
+        n_baro = 4 * Molly.graph_min_uses
+        coupling = (VelocityRescaleThermostat(T(300)u"K", T(0.1)u"ps"; n_steps=5),
+                    CRescaleBarostat(T(1)u"bar", T(0.5)u"ps"; n_steps=n_baro))
+        sim_coupled = VelocityVerlet(dt=T(0.002)u"ps", coupling=coupling)
+        simulate!(sys, sim_coupled, 3 * n_baro + 5; gpu_graphs=:check)
+        @test sys.boundary != boundary_start
+
+        # Graphs that can not be used say why
+        sys_shake = solvated(constraint_algorithm=SetupSHAKE_RATTLE())
+        @test_logs (:warn, r"constraint of type SHAKE_RATTLE") match_mode=:any simulate!(
+                                                        sys_shake, sim, 2; gpu_graphs=true)
+        @test_logs (:warn, r"grad_safe=true") match_mode=:any simulate!(
+                                    solvated(grad_safe=true), sim, 2; gpu_graphs=true)
+        @test_logs (:warn, r"check_nans=true") match_mode=:any simulate!(
+                                    solvated(), sim, 2; gpu_graphs=true, check_nans=true)
+        for invalid in (:yes, 1, 0)
+            @test_throws ArgumentError simulate!(solvated(), sim, 2; gpu_graphs=invalid)
+        end
+    end
+end
+
+@testset "GPU step graphs on the CPU" begin
+    ff = MolecularForceField(joinpath.(ff_dir, ["tip3p_standard.xml", "benzene.xml"])...)
+    sys = System(joinpath(data_dir, "benzene_solv.pdb"), ff; center_coords=false)
+    @test_logs (:warn, r"on the backend") match_mode=:any simulate!(sys,
+                VelocityVerlet(dt=0.001u"ps"), 2; gpu_graphs=true, check_nans=false)
+end

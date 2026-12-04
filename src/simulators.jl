@@ -392,6 +392,19 @@ For a [`ReplicaSystem`](@ref) and [`ReplicaExchangeMD`](@ref) this calls
     environmental variable `MOLLY_SHOW_PROGRESS`.
 - `check_nans`: whether to check each step for NaNs and print a useful error message.
     `true` by default on CPU, `false` by default on GPU as it slows down simulation.
+- `gpu_graphs=false`: whether to replay the integrator and constraint kernels as GPU
+    graphs, which takes less time on the host than launching them one by one and helps
+    small systems. Only used by [`VelocityVerlet`](@ref) on CUDA, with [`SETTLE`](@ref)
+    and [`LINCS`](@ref) constraints or none, and without NaN checks; a warning says when
+    they are not used. Other simulators do not accept this keyword.
+    Short runs launch the kernels one by one, as do runs in which the box changes more
+    often than capturing the graphs again pays off, such as with a barostat acting every
+    few steps.
+    `:check` also runs the kernels one by one at each step and throws an error if the
+    graphs give other coordinates or velocities, which is slow and meant for checking that
+    custom code works with graphs. It compares only the coordinates and velocities, and
+    running the kernels again redoes host work that the graph leaves out, so it does not
+    find missing host work or changes to other data on the device.
 - `rng=Random.default_rng()`: the random number generator used for the simulation. Setting
     this allows reproducible stochastic simulations.
 - `strictness=:warn`: determines behavior when encountering possible problems,
@@ -939,7 +952,8 @@ constraint_virial_integrator_factor(sim::VelocityVerlet) = 2
                            show_progress=default_show_progress(),
                            check_nans=default_check_nans(sys, sim),
                            rng=Random.default_rng(),
-                           strictness=default_strictness())
+                           strictness=default_strictness(),
+                           gpu_graphs=false)
     check_simulate_inputs(init_step, run_loggers, strictness)
     n_steps = calc_n_steps(n_steps_or_time, sim.dt)
     needs_vir, needs_vir_steps = needs_virial_schedule(sim.coupling, sys.loggers, run_loggers)
@@ -969,6 +983,9 @@ constraint_virial_integrator_factor(sim::VelocityVerlet) = 2
                                    check_nan_labels, init_step)
     fused = fuse_integrator_steps(sys)
     store_accels = !fused || check_nans
+    # The integrator and constraint kernels before and after the forces are replayed as
+    #   graphs if asked for, see `replay!`
+    graphs = step_graphs(sys, sim, gpu_graphs, n_steps, fused, check_nans)
 
     progress = setup_progress(n_steps, show_progress)
     for step_n in (init_step + 1):(init_step + n_steps)
@@ -976,42 +993,55 @@ constraint_virial_integrator_factor(sim::VelocityVerlet) = 2
         fill!(pressure_kin_tensor, zero(eltype(pressure_kin_tensor)))
         pressure_kin_tensor_valid = false
 
-        kick_velocities!(sys.velocities, accels_t, forces_t, masses(sys), dt_div2,
-                         store_accels, false)
-        if using_constraints
-            vel_context = velocity_constraint_context(buffers, sys, step_n, sim.dt,
-                                                      false, sim)
-            apply_velocity_constraints!(sys; context=vel_context, n_threads=n_threads,
-                                        strictness=strictness)
-            pos_context = position_constraint_context(buffers, sys, step_n, sim.dt,
-                                                      false, sim)
-        else
-            pos_context = nothing
+        # Steps that need the constraint virial do its bookkeeping on the host
+        graphs_n = (using_constraints && needs_vir_step) ? nothing : graphs
+        # Without `store_accels` the accelerations are not used and are left out, as their
+        #   swapping would otherwise double the number of graphs
+        replay!(graphs_n, store_accels ? accels_t : nothing,
+                forces_t) do accels_t, forces_t
+            kick_velocities!(sys.velocities, accels_t, forces_t, masses(sys), dt_div2,
+                             store_accels, false)
+            if using_constraints
+                vel_context = velocity_constraint_context(buffers, sys, step_n, sim.dt,
+                                                          false, sim)
+                apply_velocity_constraints!(sys; context=vel_context, n_threads=n_threads,
+                                            strictness=strictness)
+                pos_context = position_constraint_context(buffers, sys, step_n, sim.dt,
+                                                          false, sim)
+                drift_constrain_wrap!(sys, cons_coord_storage, cons_vel_storage, sim.dt,
+                                      fused; context=pos_context, n_threads=n_threads,
+                                      strictness=strictness)
+            else
+                drift_constrain_wrap!(sys, cons_coord_storage, cons_vel_storage, sim.dt,
+                                      fused; context=nothing, n_threads=n_threads,
+                                      strictness=strictness)
+            end
         end
-        drift_constrain_wrap!(sys, cons_coord_storage, cons_vel_storage, sim.dt, fused;
-                              context=pos_context, n_threads=n_threads,
-                              strictness=strictness)
+        # The host part of the constraints, which a replayed graph leaves out
+        isnothing(graphs_n) || check_constraint_errors!(sys, strictness)
         place_virtual_sites!(sys; n_threads=n_threads)
 
         neighbors = find_neighbors(sys, sys.neighbor_finder, neighbors, step_n;
                                    n_threads=n_threads)
         forces!(forces_t_dt, sys, neighbors, step_n, buffers, Val(needs_vir_step);
                 n_threads=n_threads, visit_state=true, strictness=strictness)
-        kick_velocities!(sys.velocities, accels_t_dt, forces_t_dt, masses(sys), dt_div2,
-                         store_accels)
-        if using_constraints
-            prepare_constraint_virial!(buffers, sys, step_n, needs_vir_step)
-            vel_context = velocity_constraint_context(buffers, sys, step_n, sim.dt,
-                                                      needs_vir_step, sim)
-            apply_velocity_constraints!(sys; context=vel_context, n_threads=n_threads,
-                                        strictness=strictness)
-            merge_constraint_virial_if_needed!(buffers, sys, step_n, needs_vir_step)
-        end
+        remove_cm = !iszero(sim.remove_CM_motion) && step_n % sim.remove_CM_motion == 0
+        replay!(graphs_n, store_accels ? accels_t_dt : nothing, forces_t_dt,
+                remove_cm) do accels_t_dt, forces_t_dt, remove_cm
+            kick_velocities!(sys.velocities, accels_t_dt, forces_t_dt, masses(sys), dt_div2,
+                             store_accels)
+            if using_constraints
+                prepare_constraint_virial!(buffers, sys, step_n, needs_vir_step)
+                vel_context = velocity_constraint_context(buffers, sys, step_n, sim.dt,
+                                                          needs_vir_step, sim)
+                apply_velocity_constraints!(sys; context=vel_context, n_threads=n_threads,
+                                            strictness=strictness)
+                merge_constraint_virial_if_needed!(buffers, sys, step_n, needs_vir_step)
+            end
 
-        # Remove drift after the final velocity constraints/virial accumulation
-        # and before the kinetic tensor snapshot used for pressure coupling.
-        if !iszero(sim.remove_CM_motion) && step_n % sim.remove_CM_motion == 0
-            remove_CM_motion!(sys)
+            # Remove drift after the final velocity constraints/virial accumulation
+            # and before the kinetic tensor snapshot used for pressure coupling.
+            remove_cm && remove_CM_motion!(sys)
         end
 
         if using_constraints && needs_vir_step
