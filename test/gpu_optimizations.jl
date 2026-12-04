@@ -557,28 +557,60 @@ end
         p_ref = maximum(norm, ustrip.(pressures[1]))
         @test maximum(norm.(ustrip.(pressures[2]) .- ustrip.(pressures[1]))) < 1e-2 * p_ref
 
+        # Langevin, whose noise counter is kept on the device with graphs: the same random
+        #   numbers give the same trajectory as without graphs, and a counter that a graph
+        #   kept fixed or advanced twice would not. With and without constraints, which
+        #   use different kernels, and the CM motion is removed.
+        for (constraints, dt) in ((:hbonds, 0.002), (:none, 0.0005))
+            langevin = Langevin(dt=T(dt)u"ps", temperature=T(300)u"K",
+                                friction=T(10)u"ps^-1")
+            runs = map((false, true)) do use_graphs
+                sys = solvated(constraints=constraints, rigid_water=(constraints != :none),
+                               loggers=(pressure=PressureLogger(5),))
+                random_velocities!(sys, 300.0u"K"; rng=Xoshiro(13))
+                simulate!(sys, langevin, n_steps; rng=Xoshiro(14), gpu_graphs=use_graphs)
+                return from_device(sys.coords), from_device(sys.velocities),
+                       values(sys.loggers.pressure), sys.boundary, from_device(masses(sys))
+            end
+            (c1, v1, p1, box, ms), (c2, v2, p2, _, _) = runs
+            @test maximum(norm.(vector.(c1, c2, (box,)))) < 1e-3u"nm"
+            @test maximum(norm.(v1 .- v2)) < 1e-2u"nm * ps^-1"
+            @test maximum(norm.(ustrip.(p2) .- ustrip.(p1))) <
+                                                        1e-2 * maximum(norm, ustrip.(p1))
+            @test norm(sum(ms .* v2)) < 1e-4 * sum(norm.(ms .* v2))
+        end
+        langevin = Langevin(dt=T(0.002)u"ps", temperature=T(300)u"K",
+                            friction=T(10)u"ps^-1")
+        sys = solvated()
+        random_velocities!(sys, 300.0u"K"; rng=Xoshiro(13))
+        simulate!(sys, langevin, n_steps; rng=Xoshiro(14), gpu_graphs=:check)
+
         # A water molecule that SETTLE can not settle is reported with graphs, by the host
         #   part of SETTLE that is run after a graph
         sim = VelocityVerlet(dt=T(0.002)u"ps")
-        sys = solvated()
-        random_velocities!(sys, 300.0u"K"; rng=Xoshiro(13))
-        water = findfirst(ad -> ad.res_name == "HOH", sys.atoms_data)
-        distort = DistortWaterAt(Molly.graph_min_steps + 5, water)
-        @test_logs (:warn, r"too distorted") match_mode=:any simulate!(sys, sim, n_steps;
-                                    gpu_graphs=true, shortcut=distort)
+        for sim_distort in (sim, langevin)
+            sys = solvated()
+            random_velocities!(sys, 300.0u"K"; rng=Xoshiro(13))
+            water = findfirst(ad -> ad.res_name == "HOH", sys.atoms_data)
+            distort = DistortWaterAt(Molly.graph_min_steps + 5, water)
+            @test_logs (:warn, r"too distorted") match_mode=:any simulate!(sys, sim_distort,
+                                    n_steps; gpu_graphs=true, shortcut=distort)
+        end
 
         # Virtual sites (TIP4P), which are placed between the graphs
         ff_tip4p = MolecularForceField(joinpath(ff_dir, "tip4pfb.xml"))
-        runs = map((false, true)) do use_graphs
-            sys = System(joinpath(data_dir, "tip4pew.pdb"), ff_tip4p; array_type=AT,
-                         float_type=T, center_coords=false, constraints=:hbonds,
-                         rigid_water=true, nonbonded_method=SetupCoulombReactionField())
-            random_velocities!(sys, 300.0u"K"; rng=Xoshiro(13))
-            simulate!(sys, sim, n_steps; gpu_graphs=use_graphs)
-            return from_device(sys.coords), sys.boundary
+        for sim_vs in (sim, langevin)
+            runs = map((false, true)) do use_graphs
+                sys = System(joinpath(data_dir, "tip4pew.pdb"), ff_tip4p; array_type=AT,
+                             float_type=T, center_coords=false, constraints=:hbonds,
+                             rigid_water=true, nonbonded_method=SetupCoulombReactionField())
+                random_velocities!(sys, 300.0u"K"; rng=Xoshiro(13))
+                simulate!(sys, sim_vs, n_steps; rng=Xoshiro(14), gpu_graphs=use_graphs)
+                return from_device(sys.coords), sys.boundary
+            end
+            (c1, box), (c2, _) = runs
+            @test maximum(norm.(vector.(c1, c2, (box,)))) < 1e-3u"nm"
         end
-        (c1, box), (c2, _) = runs
-        @test maximum(norm.(vector.(c1, c2, (box,)))) < 1e-3u"nm"
 
         # With a thermostat and a barostat, whose steps change the velocities and the
         #   boundary on the host, so that the graphs are captured again

@@ -394,9 +394,9 @@ For a [`ReplicaSystem`](@ref) and [`ReplicaExchangeMD`](@ref) this calls
     `true` by default on CPU, `false` by default on GPU as it slows down simulation.
 - `gpu_graphs=false`: whether to replay the integrator and constraint kernels as GPU
     graphs, which takes less time on the host than launching them one by one and helps
-    small systems. Only used by [`VelocityVerlet`](@ref) on CUDA, with [`SETTLE`](@ref)
-    and [`LINCS`](@ref) constraints or none, and without NaN checks; a warning says when
-    they are not used. Other simulators do not accept this keyword.
+    small systems. Only used by [`VelocityVerlet`](@ref) and [`Langevin`](@ref) on CUDA,
+    with [`SETTLE`](@ref) and [`LINCS`](@ref) constraints or none, and without NaN checks;
+    a warning says when they are not used. Other simulators do not accept this keyword.
     Short runs launch the kernels one by one, as do runs in which the box changes more
     often than capturing the graphs again pays off, such as with a barostat acting every
     few steps.
@@ -1527,6 +1527,74 @@ function Langevin(; dt, temperature, friction, coupling=nothing, remove_CM_motio
                     vel_scale, noise_scale)
 end
 
+#=
+The part of a `Langevin` step between the force calculation and the neighbor search: the
+kick, the velocity constraints, the A-O-A updates and the position constraints. `counter`
+holds the counter of the noise of the step. With GPU graphs it is also kept in
+`device_ctr` on the device, which a graph reads and advances, and which is set to the
+counter of the next step otherwise, see `langevin_aoa_step!`.
+=#
+function langevin_kick_aoa_constrain!(sys, buffers, sim, step_n, needs_vir_step, accels_t,
+                                      forces_t, counter, device_ctr, vel_scales, noise_scales,
+                                      cons_coord_storage, cons_vel_storage, philox_key,
+                                      ::Type{T}, fused, store_accels, n_threads,
+                                      strictness) where T
+    using_constraints = (length(sys.constraints) > 0)
+    dt_div2 = sim.dt / 2
+    kick_velocities!(sys.velocities, accels_t, forces_t, masses(sys), sim.dt, store_accels)
+
+    if using_constraints
+        prepare_constraint_virial!(buffers, sys, step_n, needs_vir_step)
+        vel_context = velocity_constraint_context(buffers, sys, step_n, sim.dt,
+                                                  needs_vir_step, sim)
+        apply_velocity_constraints!(sys; context=vel_context, n_threads=n_threads,
+                                    strictness=strictness)
+    end
+
+    in_graph = !isnothing(device_ctr) && graph_capturing()
+    if fused && in_graph
+        # A graph keeps numbers fixed, so the counter is read and advanced on the device
+        langevin_aoa_step!(sys.coords, sys.velocities, cons_coord_storage,
+                           cons_vel_storage, vel_scales, noise_scales, dt_div2, sim.dt,
+                           device_ctr, nothing, philox_key, sys.boundary, T,
+                           Val(using_constraints))
+        device_ctr .+= UInt64(1)
+    elseif fused
+        langevin_aoa_step!(sys.coords, sys.velocities, cons_coord_storage,
+                           cons_vel_storage, vel_scales, noise_scales, dt_div2, sim.dt,
+                           counter[], device_ctr, philox_key, sys.boundary, T,
+                           Val(using_constraints))
+    else
+        if using_constraints
+            cons_coord_storage .= sys.coords
+        end
+        sys.coords .= muladd.(dt_div2, sys.velocities, sys.coords)
+        langevin_o_step!(sys.velocities, vel_scales, noise_scales, counter[], philox_key,
+                         T)
+        sys.coords .= muladd.(dt_div2, sys.velocities, sys.coords)
+    end
+
+    if using_constraints
+        pos_context = position_constraint_context(buffers, sys, step_n, sim.dt,
+                                                  needs_vir_step, sim)
+        if fused
+            # Also wraps the coordinates
+            apply_position_constraints_wrap!(sys, cons_coord_storage, cons_vel_storage,
+                                             sim.dt; context=pos_context,
+                                             n_threads=n_threads, strictness=strictness)
+        else
+            apply_position_constraints!(sys, cons_coord_storage, cons_vel_storage,
+                                        sim.dt; context=pos_context, n_threads=n_threads,
+                                        strictness=strictness)
+        end
+        merge_constraint_virial_if_needed!(buffers, sys, step_n, needs_vir_step)
+    end
+    if !fused
+        sys.coords .= wrap_coords.(sys.coords, (sys.boundary,))
+    end
+    return sys
+end
+
 @inline function simulate!(sys::System{<:Any, <:Any, T},
                            sim::Langevin,
                            n_steps_or_time;
@@ -1537,7 +1605,8 @@ end
                            show_progress=default_show_progress(),
                            check_nans=default_check_nans(sys, sim),
                            rng=Random.default_rng(),
-                           strictness=default_strictness()) where T
+                           strictness=default_strictness(),
+                           gpu_graphs=false) where T
     check_simulate_inputs(init_step, run_loggers, strictness)
     n_steps = calc_n_steps(n_steps_or_time, sim.dt)
     needs_vir, needs_vir_steps = needs_virial_schedule(sim.coupling, sys.loggers, run_loggers)
@@ -1574,11 +1643,8 @@ end
     philox_key = rand(rng, UInt64)
     philox_ctr1 = rand(rng, UInt64)
     using_constraints = (length(sys.constraints) > 0)
-    if using_constraints
-        cons_coord_storage = zero(sys.coords)
-        cons_vel_storage = zero(sys.velocities)
-    end
-    dt_div2 = sim.dt / 2
+    cons_coord_storage = (using_constraints ? zero(sys.coords) : nothing)
+    cons_vel_storage = (using_constraints ? zero(sys.velocities) : nothing)
     check_nan_labels = ("coordinates", "velocities", "forces", "accelerations")
     check_nans && check_array_nans((sys.coords, sys.velocities, forces_t, accels_t),
                                    check_nan_labels, init_step)
@@ -1587,66 +1653,42 @@ end
     fused = fuse_integrator_steps(sys)
     # The accelerations are only stored when they are checked
     store_accels = !fused || check_nans
+    # The kernels after the force calculation are replayed as graphs if asked for, see
+    #   `replay!`. A graph keeps numbers fixed, so with graphs the counter of the noise is
+    #   kept on the device, and advanced there
+    graphs = step_graphs(sys, sim, gpu_graphs, n_steps, fused, check_nans)
+    philox_ctr_device = isnothing(graphs) ? nothing :
+                        fill!(similar(sys.velocities, UInt64, 1), philox_ctr1)
+    # The counter of the step, read when the kernels are not replayed
+    philox_ctr_ref = Ref(philox_ctr1)
 
     progress = setup_progress(n_steps, show_progress)
     for step_n in (init_step + 1):(init_step + n_steps)
         needs_vir_step = needs_virial_on_step(needs_vir, needs_vir_steps, step_n)
         forces!(forces_t, sys, neighbors, step_n, buffers, Val(needs_vir_step);
                 n_threads=n_threads, visit_state=true, strictness=strictness)
-        kick_velocities!(sys.velocities, accels_t, forces_t, masses(sys), sim.dt,
-                         store_accels)
-
-        if using_constraints
-            prepare_constraint_virial!(buffers, sys, step_n, needs_vir_step)
-            vel_context = velocity_constraint_context(buffers, sys, step_n, sim.dt,
-                                                      needs_vir_step, sim)
-            apply_velocity_constraints!(sys; context=vel_context, n_threads=n_threads,
-                                        strictness=strictness)
-        end
-
-        if fused && using_constraints
-            langevin_aoa_step!(sys.coords, sys.velocities, cons_coord_storage,
-                               cons_vel_storage, vel_scales, noise_scales, dt_div2, sim.dt,
-                               philox_ctr1, philox_key, sys.boundary, T, Val(true))
-        elseif fused
-            langevin_aoa_step!(sys.coords, sys.velocities, nothing, nothing, vel_scales,
-                               noise_scales, dt_div2, sim.dt, philox_ctr1, philox_key,
-                               sys.boundary, T, Val(false))
-        else
-            if using_constraints
-                cons_coord_storage .= sys.coords
-            end
-            sys.coords .= muladd.(dt_div2, sys.velocities, sys.coords)
-            langevin_o_step!(sys.velocities, vel_scales, noise_scales, philox_ctr1,
-                             philox_key, T)
-            sys.coords .= muladd.(dt_div2, sys.velocities, sys.coords)
+        # Steps that need the constraint virial do its bookkeeping on the host
+        graphs_n = (using_constraints && needs_vir_step) ? nothing : graphs
+        philox_ctr_ref[] = philox_ctr1
+        replay!(graphs_n, store_accels ? accels_t : nothing, philox_ctr_ref,
+                philox_ctr_device) do accels_t, counter, device_ctr
+            langevin_kick_aoa_constrain!(sys, buffers, sim, step_n, needs_vir_step, accels_t,
+                                         forces_t, counter, device_ctr, vel_scales,
+                                         noise_scales, cons_coord_storage, cons_vel_storage,
+                                         philox_key, T, fused, store_accels, n_threads,
+                                         strictness)
         end
         philox_ctr1 += UInt64(1)
-
-        if using_constraints
-            pos_context = position_constraint_context(buffers, sys, step_n, sim.dt,
-                                                      needs_vir_step, sim)
-            if fused
-                # Also wraps the coordinates
-                apply_position_constraints_wrap!(sys, cons_coord_storage, cons_vel_storage,
-                                                 sim.dt; context=pos_context,
-                                                 n_threads=n_threads, strictness=strictness)
-            else
-                apply_position_constraints!(sys, cons_coord_storage, cons_vel_storage,
-                                            sim.dt; context=pos_context, n_threads=n_threads,
-                                            strictness=strictness)
-            end
-            merge_constraint_virial_if_needed!(buffers, sys, step_n, needs_vir_step)
-        end
-        if !fused
-            sys.coords .= wrap_coords.(sys.coords, (sys.boundary,))
-        end
+        # The host part of the constraints, which a replayed graph leaves out
+        isnothing(graphs_n) || check_constraint_errors!(sys, strictness)
         place_virtual_sites!(sys; n_threads=n_threads)
         neighbors = find_neighbors(sys, sys.neighbor_finder, neighbors, step_n;
                                    n_threads=n_threads)
 
         if !iszero(sim.remove_CM_motion) && step_n % sim.remove_CM_motion == 0
-            remove_CM_motion!(sys)
+            replay!(graphs) do
+                remove_CM_motion!(sys)
+            end
         end
 
         recompute_forces = apply_coupling!(sys, buffers, sim.coupling, sim, neighbors, step_n;
