@@ -12,8 +12,8 @@ Return the stored launch overrides of the tiled pairwise kernels of
 
 They are consulted whenever the kernels choose launch parameters for that
 [`System`](@ref), ahead of the environment variables `MOLLY_TILE_FORCE_BLOCK_Y`,
-`MOLLY_TILE_ENERGY_BLOCK_Y`, `MOLLY_TILE_THREADS_X`, `MOLLY_TILE_THREADS_Y` and
-`MOLLY_TILE_FORCE_MAXREGS`.
+`MOLLY_TILE_ENERGY_BLOCK_Y`, `MOLLY_TILE_THREADS_X`, `MOLLY_TILE_THREADS_Y`,
+`MOLLY_TILE_FORCE_MAXREGS` and `MOLLY_TILE_TREE_MIN_BLOCKS`.
 =#
 tile_launch_config(sys::System) = sys.launch_config
 
@@ -111,6 +111,10 @@ effective_energy_block_y_override(config::TileLaunchConfig) =
 effective_force_maxregs_override(config::TileLaunchConfig) =
     prefer_override(config_force_maxregs(config), env_override("MOLLY_TILE_FORCE_MAXREGS"))
 
+effective_tile_tree_min_blocks_override(config::TileLaunchConfig) =
+    prefer_override(config_tile_tree_min_blocks(config),
+                    env_override("MOLLY_TILE_TREE_MIN_BLOCKS"))
+
 @inline autotune_scalar(x) = round(Float64(ustrip(x)); sigdigits=12)
 @inline autotune_interaction_signature(inter) = hash(repr(inter))
 
@@ -203,21 +207,37 @@ function autotune_block_y_candidates(candidates, localmem_bytes, max_localmem)
 end
 
 #=
-    autotune_tile_threads!(buffers, sys, N)
+    autotune_tile_search!(buffers, sys, N)
 
-Benchmark work-group dimensions for the tile finding kernel
-(`find_interacting_blocks_kernel!`). Tests candidates from
-`AUTOTUNE_TILE_THREAD_CANDIDATES` and returns the fastest `threads_xy` that does not cause
-a tile buffer overflow.
+Choose the search for interacting tiles and benchmark work-group dimensions for the
+all-pairs search (`find_interacting_blocks_kernel!`). Returns the fastest `threads_xy` from
+`AUTOTUNE_TILE_THREAD_CANDIDATES` that does not cause a tile buffer overflow, or `nothing`
+if only the tree search is used, and the number of blocks from which to use the tree
+search, or `nothing` to leave it to `use_tile_tree`.
+The two searches are only timed against each other within a factor of
+`AUTOTUNE_TILE_TREE_RANGE` of the number of blocks given by
+`tile_tree_min_blocks_heuristic`, which is within that factor of where they take the same
+time on the GPUs measured, so that a small system does not compile the tree kernels and a
+large one does not run the all-pairs search. The result is then whether this system uses
+the tree search, given as 1 or `typemax(Int)` blocks.
+The searches are not timed against each other when the number of blocks is set in the
+launch config or with `MOLLY_TILE_TREE_MIN_BLOCKS`.
 =#
-function autotune_tile_threads!(buffers, sys, N::Int)
+const AUTOTUNE_TILE_TREE_RANGE = 2
+
+function autotune_tile_search!(buffers, sys, N::Int)
     backend = get_backend(sys.coords)
     n_blocks = cld(N, TILE_WIDTH)
     # Also grows the tile list to fit, so that the candidates below do not overflow it
     find_interacting_tiles!(buffers, sys, n_blocks)
-    if use_tile_tree(sys, n_blocks, buffers.num_tile_candidates)
-        # The tree search has no work-group shape to tune
-        return nothing
+    min_blocks_override = effective_tile_tree_min_blocks_override(tile_launch_config(sys))
+    min_blocks = tile_tree_min_blocks_heuristic(sys, n_blocks, buffers.num_tile_candidates)
+    tree_only = (min_blocks_override === nothing ?
+                 n_blocks >= AUTOTUNE_TILE_TREE_RANGE * min_blocks :
+                 n_blocks >= min_blocks_override)
+    if tree_only
+        # Only the tree search is used, which has no work-group shape to tune
+        return nothing, nothing
     end
     candidates = autotune_tile_thread_candidates(backend)
     best_threads = first(candidates)
@@ -246,13 +266,29 @@ function autotune_tile_threads!(buffers, sys, N::Int)
         end
     end
 
+    tile_tree_min_blocks = nothing
+    if min_blocks_override === nothing && n_blocks >= min_blocks / AUTOTUNE_TILE_TREE_RANGE
+        # The tree search is timed as it runs in `find_interacting_tiles!`, which reads
+        #   the number of tiles to sort them
+        tree_ms = autotune_benchmark_ms!(
+            () -> reset_interacting_tile_state!(buffers),
+            () -> begin
+                find_interacting_tiles_tree!(buffers, sys, n_blocks)
+                n_tiles = Int(only(from_device(buffers.num_interacting_tiles)))
+                sort_interacting_tiles!(buffers, n_tiles)
+            end,
+            backend,
+        )
+        tile_tree_min_blocks = (tree_ms < best_ms ? 1 : typemax(Int))
+    end
+
     reset_interacting_tile_state!(buffers)
     launch_find_interacting_blocks!(buffers, sys, n_blocks, best_threads)
     KernelAbstractions.synchronize(backend)
     throw_if_interacting_tiles_overflowed(buffers)
     buffers.num_pairs = Int(only(from_device(buffers.num_interacting_tiles)))
     buffers.num_tile_candidates = buffers.num_pairs
-    return best_threads
+    return best_threads, tile_tree_min_blocks
 end
 
 #=
@@ -333,14 +369,14 @@ end
     autotune_tile_launch_config(sys, pairwise_inters, force_maxregs_override)
 
 Perform a full autotuning run for the tiled pairwise kernels. Sets up temporary buffers
-and the Morton and exception state, then tunes the tile search work-group, the force
-`block_y` and the energy `block_y` in turn. Returns a populated `TileLaunchConfig`.
+and the Morton and exception state, then tunes the tile search and its work-group, the
+force `block_y` and the energy `block_y` in turn. Returns a populated `TileLaunchConfig`.
 =#
 function autotune_tile_launch_config(sys, pairwise_inters, force_maxregs_override)
     N = length(sys.coords)
     buffers = init_buffers!(sys, 1, true)
     autotune_prepare_common_state!(buffers, sys, N)
-    tile_threads = autotune_tile_threads!(buffers, sys, N)
+    tile_threads, tile_tree_min_blocks = autotune_tile_search!(buffers, sys, N)
     # Time the kernels on the pruned tile list that a simulation evaluates, since an
     #   unpruned list over-represents tiles that are skipped or need exclusion masks
     prune_interacting_tiles!(buffers, sys, N)
@@ -352,6 +388,7 @@ function autotune_tile_launch_config(sys, pairwise_inters, force_maxregs_overrid
         force_maxregs=nothing,
         tile_threads=tile_threads,
         energy_block_y=energy_block_y,
+        tile_tree_min_blocks=tile_tree_min_blocks,
     )
 end
 
@@ -374,10 +411,12 @@ Autotune and cache the launch parameters of the tiled pairwise kernels of
 [`GPUNeighborFinder`](@ref) for the given system.
 
 For a GPU system with a [`GPUNeighborFinder`](@ref), this benchmarks a small set of
-launch candidates for the force, energy and tile search kernels, caches the result for the
-device and the system signature, and writes the winning values into
-`system.launch_config`, keeping any values already set there or with the `MOLLY_TILE_*`
-environment variables. It returns the force kernel `block_y` that is used.
+launch candidates for the force, energy and tile search kernels and, for systems large
+enough for either to be faster, the tree search against the all-pairs search for
+interacting tiles. It caches the result for the device and the system signature, and
+writes the winning values into `system.launch_config`, keeping any values already set
+there or with the `MOLLY_TILE_*` environment variables. It returns the force kernel
+`block_y` that is used.
 For other systems this does nothing and returns `nothing`.
 This is called when setting up a [`System`](@ref) from a file unless
 `autotune_launch=false` is given.
@@ -392,6 +431,7 @@ function optimize_tile_launch_config!(sys::System{<:Any, <:AbstractGPUArray})
     energy_block_y_override = effective_energy_block_y_override(current_config)
     tile_threads_override = effective_tile_threads_override(current_config)
     force_maxregs_override = effective_force_maxregs_override(current_config)
+    tile_tree_min_blocks_override = effective_tile_tree_min_blocks_override(current_config)
 
     current_force_block_y = config_force_block_y(current_config)
     current_energy_block_y = config_energy_block_y(current_config)
@@ -403,8 +443,9 @@ function optimize_tile_launch_config!(sys::System{<:Any, <:AbstractGPUArray})
     needs_force = force_block_y_override === nothing
     needs_energy = energy_block_y_override === nothing
     needs_tile = tile_threads_override === nothing
+    needs_tree = tile_tree_min_blocks_override === nothing
 
-    if !(needs_force || needs_energy || needs_tile)
+    if !(needs_force || needs_energy || needs_tile || needs_tree)
         return force_block_y_override
     end
 
@@ -423,6 +464,8 @@ function optimize_tile_launch_config!(sys::System{<:Any, <:AbstractGPUArray})
                                     config_tile_threads(current_config),
         energy_block_y = needs_energy ? config_energy_block_y(tuned_config) :
                                         current_energy_block_y,
+        tile_tree_min_blocks = needs_tree ? config_tile_tree_min_blocks(tuned_config) :
+                                            config_tile_tree_min_blocks(current_config),
     )
     set_tile_launch_config!(sys, merged_config)
 

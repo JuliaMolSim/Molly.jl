@@ -453,6 +453,32 @@ function tile_threads(sys)
 end
 
 #=
+The boundary given to the tiled kernels.
+A TriclinicBoundary with exact images is replaced by the same box with approximate images
+when the cutoff of the neighbor finder is less than half of `single_image_width`. The
+kernels only use the displacements of pairs within that cutoff. Such a displacement has
+every component smaller than half the matching diagonal element of the basis vectors, so
+it is the image that the approximate method of `vector` finds, and a pair beyond the cutoff
+in every image is given an image that is beyond the cutoff too. The results are then the
+same, without the search over 27 images for each pair, which made the force kernel about
+3 times slower.
+With a larger cutoff, which is reported as an issue when the system is set up, the exact
+images are kept.
+=#
+tile_boundary(sys) = tile_boundary(sys.boundary, sys.neighbor_finder.dist_cutoff)
+tile_boundary(boundary, dist_cutoff) = boundary
+
+function tile_boundary(b::TriclinicBoundary{3, T, C, false, I}, dist_cutoff) where {T, C, I}
+    if dist_cutoff < single_image_width(b) / 2
+        return TriclinicBoundary{3, T, C, true, I}(b.basis_vectors, b.α, b.β, b.γ,
+                        b.reciprocal_size, b.cot_bprojyz_cprojyz, b.cprojxy_x_over_z,
+                        b.cprojxy_y_over_z, b.cot_a_b)
+    else
+        return b
+    end
+end
+
+#=
 Squared distance past which `force_kernel!`/`energy_kernel!` can skip a pair.
 The tile list is built with the neighbor finder's buffered cutoff so that it stays
 valid between rebuilds, but a pair only needs evaluating out to the largest cutoff
@@ -747,7 +773,7 @@ function reorder_check_kernel!(coords_reordered, velocities_reordered, coords_va
     @inbounds if i <= N
         original_i = seq[i]
         c = coords[original_i]
-        coords_reordered[i] = c
+        coords_reordered[i] = reordered_coord(c, boundary)
         velocities_reordered[i] = velocities[original_i]
         max_1 = sq_displacement(c, ref_coords[original_i], boundary, F, dist_unit, T)
         if !isnothing(inner)
@@ -822,7 +848,7 @@ function launch_reorder_check!(buffers, sys, scratch::TileCheckScratch{T}, ref_c
                         buffers.velocities_reordered, sys.coords, sys.velocities,
                         buffers.morton_seq, ref_coords, scratch.result, scratch.block_maxs_1,
                         scratch.block_maxs_2, scratch.counter,
-                        buffers.interacting_tiles_overflow, sys.boundary, F, dist_unit,
+                        buffers.interacting_tiles_overflow, tile_boundary(sys), F, dist_unit,
                         allowance, inner_args, Val(N), Val(T), Val(fused);
                         numgroups=n_groups, workgroupsize=tile_check_group_size)
     if !fused
@@ -1524,7 +1550,7 @@ function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:
     N = length(sys.coords)
     args = (buffers.fs_mat_reordered, buffers.virial_slots, buffers.coords_reordered,
             buffers.velocities_reordered, buffers.atoms_reordered, Val(N), Val(r_cut2),
-            Val(sys.force_units), pairwise_inters, sys.boundary, step_n,
+            Val(sys.force_units), pairwise_inters, tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T), Val(TH),
             Val(D), Val(block_y), Val(W), Val(paired), Val(uses_vel),
             buffers.interacting_tiles_i,
@@ -1569,7 +1595,7 @@ function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
     N = length(sys.coords)
     args = (pe_vec_nounits, buffers.coords_reordered, buffers.velocities_reordered,
             buffers.atoms_reordered, Val(N), Val(r_cut2), Val(sys.energy_units),
-            pairwise_inters, sys.boundary, step_n,
+            pairwise_inters, tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(T), Val(TH), Val(D),
             Val(block_y), Val(W), Val(paired), Val(uses_vel), buffers.interacting_tiles_i,
             buffers.interacting_tiles_j, buffers.interacting_tiles_type,
@@ -1617,7 +1643,7 @@ function prune_interacting_tiles!(buffers, sys, N::Int)
             buffers.interacting_tiles_type, buffers.interacting_tiles_diag,
             buffers.num_interacting_tiles,
             buffers.coords_reordered, Val(N), Val(sys.neighbor_finder.dist_cutoff_2),
-            Val(n_blocks), sys.boundary, tile_exceptions(buffers, sys.neighbor_finder),
+            Val(n_blocks), tile_boundary(sys), tile_exceptions(buffers, sys.neighbor_finder),
             Val(prune_y), tile_sub_group_width(backend);
             numgroups=cld(buffers.num_pairs, prune_y), workgroupsize=TILE_WIDTH * prune_y)
         compact_interacting_tiles!(buffers)
@@ -1758,35 +1784,46 @@ end
 #=
 Whether to use the tree search rather than the all-pairs search, given the number of
 tiles found by the previous search, or 0 before the first search.
+It is used from the number of blocks set in the launch config of the system, see
+`autotune_tile_search!`, or else with `MOLLY_TILE_TREE_MIN_BLOCKS`, or else from the
+number given by `tile_tree_min_blocks_heuristic`.
+=#
+function use_tile_tree(sys, n_blocks, n_tiles_previous)
+    min_blocks = effective_tile_tree_min_blocks_override(tile_launch_config(sys))
+    if min_blocks === nothing
+        min_blocks = tile_tree_min_blocks_heuristic(sys, n_blocks, n_tiles_previous)
+    end
+    return n_blocks >= min_blocks
+end
+
+#=
+The number of blocks from which the tree search is expected to be faster than the
+all-pairs search.
 The all-pairs search takes time in proportion to the square of the number of blocks.
-Below about a million atoms there are too few blocks to keep the GPU busy with one work-item
+Below a few million atoms there are too few blocks to keep the GPU busy with one work-item
 walking the tree per block, so the time of the tree search and of the sort of its tiles
 depends less on the number of blocks than on the tiles per block, which set the length of
 each walk. The two take the same time at a number of blocks that grows with the square
-root of the tiles per block. Measured as the time per step on an RTX A6000 for liquid
-argon, water and protein in water with cutoffs of 0.7-2.0 nm, giving 40-260 tiles per
-block, it is 4,600-9,700 blocks for orthorhombic boxes and 3,200-5,400 blocks for
-truncated octahedra, where the box test costs more, see `boxes_within_cutoff`. The
-expressions below are within 10% of most of these and at most 35% above the rest, which
-costs at most 2% of the time per step since the searches take similar times there.
+root of the tiles per block. For Lennard-Jones fluids with a cutoff of 1.2 nm, giving
+45-125 tiles per block, the factor is about 5,200 for cubic boxes and 5,600-6,600 for
+triclinic ones on an RTX 5090, and about 3,300 for cubic boxes on an RTX A6000. The
+all-pairs search takes about the same time in a triclinic box as in a cubic one, but the
+tree search takes 20-50% longer. The factors below are between those of the two GPUs, so
+that the searches take similar times at the number of blocks given.
 Before the first search, the tiles per block of a solvated protein with a cutoff of
 1.2 nm are assumed.
 =#
-const TILE_TREE_BLOCKS_PER_SQRT_TILE = 750
-const TILE_TREE_BLOCKS_PER_SQRT_TILE_TRICLINIC = 470
+const TILE_TREE_BLOCKS_PER_SQRT_TILE = 4_000
+const TILE_TREE_BLOCKS_PER_SQRT_TILE_TRICLINIC = 5_000
 const TILE_TREE_DEFAULT_TILES_PER_BLOCK = 100
 
-function use_tile_tree(sys, n_blocks, n_tiles_previous)
-    min_blocks = env_override("MOLLY_TILE_TREE_MIN_BLOCKS")
-    if min_blocks === nothing
-        tiles_per_block = (n_tiles_previous > 0 ? n_tiles_previous / n_blocks :
-                                                  TILE_TREE_DEFAULT_TILES_PER_BLOCK)
-        blocks_per_sqrt_tile = (sys.boundary isa TriclinicBoundary ?
-                                TILE_TREE_BLOCKS_PER_SQRT_TILE_TRICLINIC :
-                                TILE_TREE_BLOCKS_PER_SQRT_TILE)
-        min_blocks = blocks_per_sqrt_tile * sqrt(tiles_per_block)
-    end
-    return n_blocks >= min_blocks
+function tile_tree_min_blocks_heuristic(sys, n_blocks, n_tiles_previous)
+    tiles_per_block = (n_tiles_previous > 0 ? n_tiles_previous / n_blocks :
+                                              TILE_TREE_DEFAULT_TILES_PER_BLOCK)
+    blocks_per_sqrt_tile = (sys.boundary isa TriclinicBoundary ?
+                            TILE_TREE_BLOCKS_PER_SQRT_TILE_TRICLINIC :
+                            TILE_TREE_BLOCKS_PER_SQRT_TILE)
+    return blocks_per_sqrt_tile * sqrt(tiles_per_block)
 end
 
 # The number of levels above the blocks and, for each of those levels `k`, the offset
@@ -1893,8 +1930,8 @@ function reorder_system_gpu!(buffers, sys, ::Val{reorder_atoms}) where reorder_a
     backend = get_backend(sys.coords)
     launch_kernel!(reorder_system_kernel!(backend, 256),
         buffers.coords_reordered, buffers.velocities_reordered, buffers.atoms_reordered,
-        sys.coords, sys.velocities, sys.atoms, buffers.morton_seq, Val(reorder_atoms);
-        ndrange=N)
+        sys.coords, sys.velocities, sys.atoms, buffers.morton_seq, tile_boundary(sys),
+        Val(reorder_atoms); ndrange=N)
     return nothing
 end
 
@@ -2109,12 +2146,26 @@ positions in `inv_morton_seq`.
     inv_morton_seq[morton_seq[i]] = i
 end
 
+# The reordered coordinates of a triclinic box are wrapped into the brick of `morton_coord`,
+#   which the atoms were ordered in. The atoms of a block are then close together as stored
+#   unless the block lies across a face of the brick, as `tile_single_image` needs, whereas
+#   coordinates in the triclinic cell split every block that lies across one of its faces.
+#   The tiled kernels only use the reordered coordinates for the displacements of pairs.
+#   With approximate images these do not depend on the image of each atom. The exact
+#   images are searched one lattice vector away from the coordinates given, which finds
+#   them for coordinates in the triclinic cell but not in the brick, so the coordinates
+#   are then kept as they are. That is only when the cutoff is too long for the kernels
+#   to use approximate images, see `tile_boundary`.
+@inline reordered_coord(c, boundary) = c
+@inline reordered_coord(c, boundary::TriclinicBoundary{<:Any, <:Any, <:Any, true}) =
+    morton_coord(c, boundary)
+
 @kernel inbounds=true function reorder_system_kernel!(coords_reordered, velocities_reordered,
                         atoms_reordered, @Const(coords), @Const(velocities), @Const(atoms),
-                        @Const(seq), ::Val{reorder_atoms}) where reorder_atoms
+                        @Const(seq), boundary, ::Val{reorder_atoms}) where reorder_atoms
     i = @index(Global, Linear)
     original_i = seq[i]
-    coords_reordered[i] = coords[original_i]
+    coords_reordered[i] = reordered_coord(coords[original_i], boundary)
     velocities_reordered[i] = velocities[original_i]
     if reorder_atoms
         atoms_reordered[i] = atoms[original_i]

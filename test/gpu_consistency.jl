@@ -487,6 +487,11 @@ end
                                   SVector(-d / 3, sqrt(T(2)) * d / 3, sqrt(T(6)) * d / 3)),
                 TriclinicBoundary(SVector(d, d, d), SVector(acos(T(-1/3)), acos(T(-1/3)),
                                                             acos(T(-1/3)))),
+                # A skewed cell with exact images, for which the tiled kernels use
+                #   approximate images as the cutoff is short enough, see `tile_boundary`
+                TriclinicBoundary(SVector(T(4.5), zero(T), zero(T)),
+                                  SVector(T(4.05), T(4.5), zero(T)),
+                                  SVector(T(-3.6), T(3.15), T(4.5)); approx_images=false),
             )
             r_cut = T(1.0)
             for boundary in boundaries
@@ -564,10 +569,19 @@ end
 
                 # The tree search is used from a number of blocks that grows with the tiles
                 #   per block of the previous search, or 0 tiles before the first search
-                @test Molly.use_tile_tree(gpu_sys, 20_000, 0)
-                @test !Molly.use_tile_tree(gpu_sys, 2_000, 0)
-                @test Molly.use_tile_tree(gpu_sys, 6_000, 6_000 * 30)
-                @test !Molly.use_tile_tree(gpu_sys, 6_000, 6_000 * 300)
+                @test Molly.use_tile_tree(gpu_sys, 60_000, 0)
+                @test !Molly.use_tile_tree(gpu_sys, 20_000, 0)
+                @test Molly.use_tile_tree(gpu_sys, 30_000, 30_000 * 30)
+                @test !Molly.use_tile_tree(gpu_sys, 30_000, 30_000 * 300)
+                # The number of blocks in the launch config is used ahead of the
+                #   environment variable and the heuristic
+                Molly.set_tile_launch_config!(gpu_sys; tile_tree_min_blocks=1)
+                withenv("MOLLY_TILE_TREE_MIN_BLOCKS" => "1000000") do
+                    @test Molly.use_tile_tree(gpu_sys, 2, 0)
+                end
+                Molly.set_tile_launch_config!(gpu_sys; tile_tree_min_blocks=typemax(Int))
+                @test !Molly.use_tile_tree(gpu_sys, 1_000_000, 0)
+                Molly.reset_tile_launch_config!(gpu_sys)
 
                 for tree_min_blocks in ("1", "1000000")
                     withenv("MOLLY_TILE_TREE_MIN_BLOCKS" => tree_min_blocks) do
@@ -579,10 +593,21 @@ end
                 end
 
                 if boundary isa TriclinicBoundary
-                    # Coordinates moved by lattice vectors give the same forces, since the
-                    #   Morton order and the block bounds wrap them into the box
                     B = Molly.box_matrix(boundary)
                     rng = Xoshiro(8)
+
+                    # The tiled kernels are given approximate images, unless the cutoff
+                    #   is at least half the shortest diagonal element of the box
+                    b_tile = Molly.tile_boundary(boundary, r_cut)
+                    @test b_tile isa TriclinicBoundary{<:Any, <:Any, <:Any, true}
+                    @test b_tile.basis_vectors == boundary.basis_vectors
+                    @test b_tile.reciprocal_size == boundary.reciprocal_size
+                    half_width = minimum(Molly.box_sides(boundary)) / 2
+                    @test Molly.tile_boundary(boundary, half_width) === boundary
+                    @test Molly.tile_boundary(boundary, prevfloat(half_width)) isa
+                                    TriclinicBoundary{<:Any, <:Any, <:Any, true}
+                    # Coordinates moved by lattice vectors give the same forces, since the
+                    #   Morton order and the block bounds wrap them into the box
                     coords_shifted = [c + B * SVector{3, T}(rand(rng, -2:2), rand(rng, -2:2),
                                                            rand(rng, -2:2)) for c in coords]
                     gpu_sys_shifted = System(gpu_sys; coords=AT(coords_shifted))
@@ -608,6 +633,31 @@ end
                         within = Molly.boxes_within_cutoff(min_1, min_1 + ext_1, min_2,
                                                          min_2 + ext_2, boundary, r_cut_test^2)
                         n_wrong += (within != (dist2 <= r_cut_test^2))
+                    end
+                    @test n_wrong == 0
+
+                    # The image of atom i closest to a reference point gives the minimum
+                    #   image of every pair within the cutoff with the atoms within `d` of
+                    #   that point, for `d` plus the cutoff less than half the shortest
+                    #   side, and an image beyond the cutoff of the other pairs, see
+                    #   `tile_single_image`. Checked over all images up to three lattice
+                    #   vectors away, for atoms i that are several boxes from the point.
+                    half_side = minimum(sides) / 2
+                    n_wrong = 0
+                    for _ in 1:2000
+                        r_cut_test = rand(rng, T) * half_side
+                        d = rand(rng, T) * (half_side - r_cut_test)
+                        ref = B * (6 .* rand(rng, SVector{3, T}) .- 3)
+                        c_j = ref + normalize(randn(rng, SVector{3, T})) * d
+                        dr_min = normalize(randn(rng, SVector{3, T})) * (2 * rand(rng, T) * r_cut_test)
+                        c_i = c_j - dr_min + B * SVector{3, T}(rand(rng, -2:2), rand(rng, -2:2),
+                                                               rand(rng, -2:2))
+                        dist2 = minimum(Iterators.product(-3:3, -3:3, -3:3)) do n
+                            sum(abs2, dr_min + B * SVector{3, T}(n))
+                        end
+                        dr2 = sum(abs2, c_j - Molly.image_closest(c_i, ref, boundary))
+                        n_wrong += !(dr2 > dist2 - T(1e-10) &&
+                                     (dist2 > r_cut_test^2 || dr2 < dist2 + T(1e-10)))
                     end
                     @test n_wrong == 0
                 end

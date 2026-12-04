@@ -34,22 +34,27 @@
             @test cfg_auto.force_maxregs == Molly.TILE_LAUNCH_UNSET
             @test cfg_auto.tile_threads == Molly.TILE_THREADS_UNSET
             @test cfg_auto.energy_block_y == Molly.TILE_LAUNCH_UNSET
+            @test cfg_auto.tile_tree_min_blocks == Molly.TILE_LAUNCH_UNSET
             @test Molly.config_force_block_y(cfg_auto) === nothing
             @test Molly.config_force_maxregs(cfg_auto) === nothing
             @test Molly.config_tile_threads(cfg_auto) === nothing
             @test Molly.config_energy_block_y(cfg_auto) === nothing
+            @test Molly.config_tile_tree_min_blocks(cfg_auto) === nothing
+            @test_throws ArgumentError Molly.TileLaunchConfig(tile_tree_min_blocks=0)
 
             cfg_explicit = Molly.set_tile_launch_config!(sys;
                 force_block_y=T == Float64 ? 8 : 12,
                 force_maxregs=56,
                 tile_threads=(16, 8),
                 energy_block_y=4,
+                tile_tree_min_blocks=1_000,
             )
             cfg_current = Molly.tile_launch_config(sys)
             @test Molly.config_force_block_y(cfg_current) == Molly.config_force_block_y(cfg_explicit)
             @test Molly.config_force_maxregs(cfg_current) == Molly.config_force_maxregs(cfg_explicit)
             @test Molly.config_tile_threads(cfg_current) == Molly.config_tile_threads(cfg_explicit)
             @test Molly.config_energy_block_y(cfg_current) == Molly.config_energy_block_y(cfg_explicit)
+            @test Molly.config_tile_tree_min_blocks(cfg_current) == 1_000
 
             fs_api = forces(sys, find_neighbors(sys))
             @test length(fs_api) == n_atoms
@@ -60,6 +65,7 @@
             @test Molly.config_force_maxregs(cfg_reset) === nothing
             @test Molly.config_tile_threads(cfg_reset) === nothing
             @test Molly.config_energy_block_y(cfg_reset) === nothing
+            @test Molly.config_tile_tree_min_blocks(cfg_reset) === nothing
         end
 
         @testset "Tile launch autotuner" begin
@@ -75,6 +81,22 @@
             @test Molly.config_energy_block_y(tuned_cfg) in Molly.AUTOTUNE_ENERGY_BLOCK_Y_CANDIDATES
             @test Molly.config_tile_threads(tuned_cfg) in Molly.AUTOTUNE_TILE_THREAD_CANDIDATES
             @test length(Molly.TILE_LAUNCH_AUTOTUNE_CACHE) == 1
+
+            # A small system is left to the heuristic, which uses the search over all
+            #   pairs, and the tree search is not timed. The work-group is not tuned when
+            #   the tree search is set with the environment variable.
+            @test Molly.config_tile_tree_min_blocks(tuned_cfg) === nothing
+            buffers_tune = Molly.init_buffers!(sys, 1)
+            Molly.autotune_prepare_common_state!(buffers_tune, sys, n_atoms)
+            withenv("MOLLY_TILE_TREE_MIN_BLOCKS" => nothing) do
+                threads, tree_min_blocks = Molly.autotune_tile_search!(buffers_tune, sys, n_atoms)
+                @test threads in Molly.AUTOTUNE_TILE_THREAD_CANDIDATES
+                @test isnothing(tree_min_blocks)
+            end
+            withenv("MOLLY_TILE_TREE_MIN_BLOCKS" => "1") do
+                @test Molly.autotune_tile_search!(buffers_tune, sys, n_atoms) ==
+                                                                        (nothing, nothing)
+            end
 
             # Test environment variable overrides
             ENV["MOLLY_TILE_FORCE_BLOCK_Y"] = "1"
@@ -116,6 +138,48 @@
             Molly.reset_tile_launch_autotune_cache!()
             @test isempty(Molly.TILE_LAUNCH_AUTOTUNE_CACHE)
             @test Molly.tile_launch_config(sys) == cfg_before_reset
+
+            # The two searches are timed against each other for a system with a number of
+            #   blocks close to where the heuristic switches to the tree search, here a
+            #   sparse fluid with a short cutoff and so few tiles per block
+            n_atoms_large = 262_144
+            L = T(cbrt(n_atoms_large / 10))
+            rng = Xoshiro(3)
+            sys_large = System(
+                atoms=AT([Atom(index=i, mass=T(1.0), charge=T(0.0), σ=T(0.03), ϵ=T(1.0))
+                          for i in 1:n_atoms_large]),
+                coords=AT([L .* rand(rng, SVector{D, T}) for _ in 1:n_atoms_large]),
+                boundary=CubicBoundary(L),
+                pairwise_inters=(LennardJones(cutoff=DistanceCutoff(T(0.1))),),
+                neighbor_finder=GPUNeighborFinder(n_atoms=n_atoms_large, dist_cutoff=T(0.1),
+                                                  array_type=AT),
+                force_units=NoUnits,
+                energy_units=NoUnits,
+            )
+            buffers_large = Molly.init_buffers!(sys_large, 1)
+            Molly.autotune_prepare_common_state!(buffers_large, sys_large, n_atoms_large)
+            n_blocks_large = cld(n_atoms_large, 32)
+            withenv("MOLLY_TILE_TREE_MIN_BLOCKS" => nothing) do
+                threads, tree_min_blocks = Molly.autotune_tile_search!(buffers_large,
+                                                        sys_large, n_atoms_large)
+                min_blocks = Molly.tile_tree_min_blocks_heuristic(sys_large, n_blocks_large,
+                                                        buffers_large.num_tile_candidates)
+                @test min_blocks / 2 <= n_blocks_large < 2 * min_blocks
+                @test threads in Molly.AUTOTUNE_TILE_THREAD_CANDIDATES
+                @test tree_min_blocks in (1, typemax(Int))
+                # It is stored in the launch config, which sets the search that is used
+                optimize_tile_launch_config!(sys_large)
+                cfg_large = Molly.tile_launch_config(sys_large)
+                @test Molly.config_tile_tree_min_blocks(cfg_large) in (1, typemax(Int))
+                @test Molly.use_tile_tree(sys_large, n_blocks_large, 0) ==
+                                    (Molly.config_tile_tree_min_blocks(cfg_large) == 1)
+            end
+            # It is not timed when the number of blocks is set
+            withenv("MOLLY_TILE_TREE_MIN_BLOCKS" => "1000000") do
+                @test isnothing(Molly.autotune_tile_search!(buffers_large, sys_large,
+                                                            n_atoms_large)[2])
+            end
+            Molly.reset_tile_launch_autotune_cache!()
 
             Molly.reset_tile_launch_config!(sys)
         end

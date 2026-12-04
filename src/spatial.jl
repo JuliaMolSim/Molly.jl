@@ -546,7 +546,7 @@ periodic boundary conditions in a [`CubicBoundary`](@ref) or [`RectangularBounda
 The minimum image convention is used, so the displacement is to the closest
 version of the coordinate accounting for the periodic boundaries.
 """
-function vector_1D(c1, c2, side_length)
+@inline function vector_1D(c1, c2, side_length)
     v12 = c2 - c1
     half_sl = side_length / 2
     return ifelse(
@@ -566,7 +566,7 @@ version of the coordinates accounting for the periodic boundaries.
 For the [`TriclinicBoundary`](@ref) an approximation is used to find the closest
 version by default.
 """
-function vector(c1, c2, boundary::CubicBoundary)
+@inline function vector(c1, c2, boundary::CubicBoundary)
     return @inbounds SVector(
         vector_1D(c1[1], c2[1], boundary.side_lengths[1]),
         vector_1D(c1[2], c2[2], boundary.side_lengths[2]),
@@ -574,7 +574,7 @@ function vector(c1, c2, boundary::CubicBoundary)
     )
 end
 
-function vector(c1, c2, boundary::RectangularBoundary)
+@inline function vector(c1, c2, boundary::RectangularBoundary)
     return @inbounds SVector(
         vector_1D(c1[1], c2[1], boundary.side_lengths[1]),
         vector_1D(c1[2], c2[2], boundary.side_lengths[2]),
