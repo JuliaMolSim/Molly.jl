@@ -2015,7 +2015,7 @@ end
 end
 
 @testset "SETTLE setup" begin
-    ff = MolecularForceField(joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p_standard.xml"])...)
+    ff = MolecularForceField(joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...)
     simulator = VelocityVerlet(dt=0.002u"ps")
     for AT in array_list
         systems = map((nothing, SetupSETTLE(constraint_algorithm=SetupSHAKE_RATTLE()),
@@ -2075,7 +2075,7 @@ end
 end
 
 @testset "Minimization with constraints" begin
-    ff = MolecularForceField(joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p_standard.xml"])...)
+    ff = MolecularForceField(joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...)
     pe_cpu_nocons, pe_cpu_cons = 0.0u"kJ/mol", 0.0u"kJ/mol"
 
     for AT in array_list

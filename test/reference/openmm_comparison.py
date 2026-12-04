@@ -38,13 +38,13 @@ for inter in inters:
     pdb = PDBFile(pdb_file)
     if inter.startswith("all"):
         force_field = ForceField(
-            os.path.join(ff_dir, "ff99SBildn.xml"),
-            os.path.join(ff_dir, "tip3p_standard.xml"),
+            os.path.join(ff_dir, "testing", "ff99SBildn_variants", "ff99SBildn.xml"),
+            os.path.join(ff_dir, "testing", "tip3p_variants", "tip3p.xml"),
         )
     else:
         force_field = ForceField(
-            os.path.join(ff_dir, f"ff99SBildn_{inter}.xml"),
-            os.path.join(ff_dir, f"tip3p_standard_{inter}.xml"),
+            os.path.join(ff_dir, "testing", "ff99SBildn_variants", f"ff99SBildn_{inter}.xml"),
+            os.path.join(ff_dir, "testing", "tip3p_variants", f"tip3p_{inter}.xml"),
         )
     nonbondedMethod = PME if inter.startswith("all_pme") else CutoffPeriodic
 
@@ -166,7 +166,7 @@ for inter in inters:
         force_field = ForceField(
             os.path.join(ff_dir, "amber14/protein.ff14SB.xml"),
             os.path.join(ff_dir, "amber14/tip3p.xml"),
-            os.path.join(data_dir, "ejm31.xml"),
+            os.path.join(ff_dir, "testing/ejm31.xml"),
         )
     else:
         continue

@@ -3,7 +3,7 @@ tyk2_dir = LazyArtifacts.ensure_artifact_installed("tyk2_data",
                 normpath(@__DIR__, "..", "Artifacts.toml"))
 
 @testset "Amber OpenMM protein comparison" begin
-    ff = MolecularForceField(joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p_standard.xml"])...)
+    ff = MolecularForceField(joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...)
     show(devnull, ff)
     pme_mesh_dims = (46, 46, 51)
     sys = System(
@@ -310,7 +310,7 @@ tyk2_dir = LazyArtifacts.ensure_artifact_installed("tyk2_data",
 
     # Test with no units
     ff_nounits = MolecularForceField(
-        joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p_standard.xml"])...;
+        joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...;
         units=false,
     )
     sys_nounits = System(
@@ -677,7 +677,7 @@ end
 @testset "GBn2 carboxylate radii" begin
     # Carboxylate O atoms are found from the bonds, so force fields with different
     #   atom type names give the same radii
-    radii = map(["ff99SBildn.xml", "protein.ff19SB.xml"]) do ff_file
+    radii = map(["ff99SBildn.xml", "amber19/protein.ff19SB.xml"]) do ff_file
         ff = MolecularForceField(joinpath(ff_dir, ff_file))
         sys = System(
             joinpath(data_dir, "6mrr_nowater.pdb"),
@@ -804,7 +804,7 @@ end
 
 @testset "Amber14 OpenMM TYK2 comparison" begin
     ff = MolecularForceField(joinpath.(ff_dir, ["amber14/protein.ff14SB.xml", "amber14/tip3p.xml"])..., 
-                                        joinpath(data_dir, "ejm31.xml"))
+                                        joinpath(ff_dir, "testing", "ejm31.xml"))
     show(devnull, ff)
     pme_mesh_dims = (65, 65, 65)  # OpenMM's grid for the 8.0382 nm box, 1 nm cutoff, tol 5e-4
     sys = System(

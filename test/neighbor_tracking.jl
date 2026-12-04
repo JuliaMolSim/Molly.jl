@@ -348,7 +348,7 @@ end
     end
 
     # The neighbor finder of a system set up from a file
-    ff = MolecularForceField(joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p_standard.xml"])...)
+    ff = MolecularForceField(joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...)
     sys_file = System(joinpath(data_dir, "6mrr_equil.pdb"), ff)
     @test sys_file.neighbor_finder.auto_update
     @test Molly.neighbor_inters_sqdist(sys_file) == (1.0u"nm")^2

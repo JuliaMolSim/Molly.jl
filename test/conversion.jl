@@ -59,12 +59,12 @@ end
 
 @testset "System conversion" begin
     ff_water = MolecularForceField(joinpath(ff_dir, "tip4pfb.xml"))
-    ff_tip3p = MolecularForceField(joinpath(ff_dir, "tip3p_standard.xml"))
-    ff_dexp = MolecularForceField(joinpath(ff_dir, "ethanol_garnet.xml"))
+    ff_tip3p = MolecularForceField(joinpath(ff_dir, "tip3p.xml"))
+    ff_dexp = MolecularForceField(joinpath(ff_dir, "testing", "ethanol_garnet.xml"))
     ff_protein = MolecularForceField(joinpath.(ff_dir, ["charmm36.xml", "charmm36_water.xml"])...;
                                      strictness=:nowarn)
     ff_implicit = MolecularForceField(joinpath(ff_dir, "ff99SBildn.xml"))
-    ff_benzene = MolecularForceField(joinpath.(ff_dir, ["tip3p_standard.xml", "benzene.xml"])...)
+    ff_benzene = MolecularForceField(joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])...)
 
     implicit_builder(solvent) = (FT, AT) -> System(
         joinpath(data_dir, "6mrr_nowater.pdb"),

@@ -17,7 +17,7 @@ using GLMakie
 data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 ff = MolecularForceField(
     joinpath(data_dir, "force_fields", "ff99SBildn.xml"),
-    joinpath(data_dir, "force_fields", "tip3p_standard.xml"),
+    joinpath(data_dir, "force_fields", "tip3p.xml"),
 )
 
 sys = System(
@@ -278,7 +278,7 @@ protein_inds = 1:1170
 data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 ff = MolecularForceField(
     joinpath(data_dir, "force_fields", "ff99SBildn.xml"),
-    joinpath(data_dir, "force_fields", "tip3p_standard.xml"),
+    joinpath(data_dir, "force_fields", "tip3p.xml"),
 )
 
 function rg_wrapper(sys, args...; kwargs...)

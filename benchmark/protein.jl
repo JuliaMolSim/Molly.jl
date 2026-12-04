@@ -14,7 +14,7 @@ const openmm_dir = joinpath(data_dir, "openmm_6mrr")
 function setup_system(::Type{AT}, f32::Bool, units::Bool) where AT
     T = (f32 ? Float32 : Float64)
     ff = MolecularForceField(
-        joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p_standard.xml"])...;
+        joinpath.(ff_dir, "amber14", ["protein.ff14SB.xml", "tip3p.xml"])...;
         units=units,
     )
 

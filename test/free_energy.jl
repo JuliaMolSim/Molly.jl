@@ -88,12 +88,12 @@ const softcores = (:beutler, :gapsys, :scaled)
     openfe_ref(ref, inter, λtag) = ref[Symbol(inter in bonded ? inter : "$(inter)_$(λtag)")]
 
     # --- Force Field Setup ---
-    ff_A = MolecularForceField(joinpath.(ff_dir, ["tip3p_standard.xml", "amber14/protein.ff14SB.xml"])...,
-                                            joinpath(data_dir, "ejm31.xml"),
+    ff_A = MolecularForceField(joinpath.(ff_dir, "amber14", ["protein.ff14SB.xml", "tip3p.xml"])...,
+                                            joinpath(ff_dir, "testing", "ejm31.xml"),
                                             ; units=true)
 
-    ff_B = MolecularForceField(joinpath.(ff_dir, ["tip3p_standard.xml", "amber14/protein.ff14SB.xml"])...,
-                                            joinpath(data_dir, "ejm50.xml")
+    ff_B = MolecularForceField(joinpath.(ff_dir, "amber14", ["protein.ff14SB.xml", "tip3p.xml"])...,
+                                            joinpath(ff_dir, "testing", "ejm50.xml")
                                             ; units=true)
 
     # --- Load Systems ---
@@ -313,7 +313,7 @@ end
 @testset "End states" begin
     etol, ftol = 1e-6u"kJ * mol^-1", 1e-6u"kJ * mol^-1 * nm^-1"
     solute = collect(1:12)
-    ff_solv = MolecularForceField(joinpath.(ff_dir, ["tip3p_standard.xml", "benzene.xml"])...;
+    ff_solv = MolecularForceField(joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])...;
                                   units=true)
     is_disp(g) = g isa LJDispersionCorrection || g isa Molly.LJDispersionCorrectionλ
     without_disp(s) = Tuple(g for g in s.general_inters if !is_disp(g))
@@ -377,7 +377,7 @@ end
     # The soft core parameters with units, such as the σQ of the Gapsys Coulomb soft cores,
     #   follow the units of the system
     function benzene_λ(units, nonbonded, coulomb_softcore)
-        ff = MolecularForceField(joinpath.(ff_dir, ["tip3p_standard.xml", "benzene.xml"])...;
+        ff = MolecularForceField(joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])...;
                                  units=units)
         sys = System(joinpath(data_dir, "benzene_solv.pdb"), ff; units=units,
                      nonbonded_method=nonbonded, dist_cutoff=(units ? 1.0u"nm" : 1.0),
@@ -397,8 +397,8 @@ end
 @testset "Double exponential end states" begin
     etol, ftol = 1e-6u"kJ * mol^-1", 1e-6u"kJ * mol^-1 * nm^-1"
     solute = collect(1:9)
-    ff = MolecularForceField(joinpath(ff_dir, "ethanol_garnet.xml");
-                             custom_residue_templates=joinpath(ff_dir, "ethanol_garnet_residues.xml"))
+    ff = MolecularForceField(joinpath(ff_dir, "testing", "ethanol_garnet.xml");
+                custom_residue_templates=joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml"))
     for nonbonded in (SetupPME(), SetupCoulombReactionField())
         sys = System(joinpath(data_dir, "ethanol_solv.pdb"), ff; nonbonded_method=nonbonded,
                      dist_cutoff=1.0u"nm", dispersion_correction=true, strictness=:nowarn)
@@ -500,7 +500,7 @@ end
 @testset "Double exponential relative end states" begin
     # State B is the same ethanol with a different charge and double exponential parameters on
     #   the oxygen; the hydroxyl hydrogen is unique to each state
-    garnet = joinpath(ff_dir, "ethanol_garnet.xml")
+    garnet = joinpath(ff_dir, "testing", "ethanol_garnet.xml")
     xml = read(garnet, String)
     pattern_q = r"(<Atom name=\"O1\" type=\"O1\" charge=\")[^\"]*"
     pattern_dexp = r"(<Atom type=\"O1\" sigma=\")0\.31561335921287537(\" epsilon=\")[^\"]*"
@@ -514,9 +514,13 @@ end
                       SetupCoulombReactionField(exclusion_correction=true))
         build(file) = System(
             joinpath(data_dir, "ethanol_solv.pdb"),
-            MolecularForceField(file;
-                custom_residue_templates=joinpath(ff_dir, "ethanol_garnet_residues.xml"));
-            nonbonded_method=nonbonded, dist_cutoff=1.0u"nm", dispersion_correction=true,
+            MolecularForceField(
+                file;
+                custom_residue_templates=joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml"),
+            );
+            nonbonded_method=nonbonded,
+            dist_cutoff=1.0u"nm",
+            dispersion_correction=true,
             strictness=:nowarn,
         )
         sysA, sysB = build(garnet), build(garnet_B)
@@ -552,9 +556,12 @@ end
 
             sysB_off = System(
                 joinpath(data_dir, "ethanol_solv.pdb"),
-                MolecularForceField(garnet_B;
-                    custom_residue_templates=joinpath(ff_dir, "ethanol_garnet_residues.xml"));
-                nonbonded_method=SetupCoulombReactionField(), dist_cutoff=1.0u"nm",
+                MolecularForceField(
+                    garnet_B;
+                    custom_residue_templates=joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml"),
+                );
+                nonbonded_method=SetupCoulombReactionField(),
+                dist_cutoff=1.0u"nm",
                 strictness=:nowarn,
             )
             @test_throws ArgumentError RelativeFESystem(sysA, sysB_off, 0.0, deepcopy(mapping),
@@ -567,7 +574,7 @@ end
 
 @testset "Dual topology parameters" begin
     # Both end states are ethanol, so a parameter is shared by the A and B copies of an atom
-    garnet = joinpath(ff_dir, "ethanol_garnet.xml")
+    garnet = joinpath(ff_dir, "testing", "ethanol_garnet.xml")
     xml = read(garnet, String)
     pattern = r"(<Atom name=\"C1\" type=\"C1\" charge=\")[^\"]*"
     @test occursin(pattern, xml)
@@ -575,9 +582,13 @@ end
     write(garnet_mod, replace(xml, pattern => s"\g<1>-0.6"))
     build(file) = System(
         joinpath(data_dir, "ethanol_solv.pdb"),
-        MolecularForceField(file;
-            custom_residue_templates=joinpath(ff_dir, "ethanol_garnet_residues.xml"));
-        nonbonded_method=SetupPME(), dist_cutoff=1.0u"nm", strictness=:nowarn,
+        MolecularForceField(
+            file;
+            custom_residue_templates=joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml"),
+        );
+        nonbonded_method=SetupPME(),
+        dist_cutoff=1.0u"nm",
+        strictness=:nowarn,
     )
     sys_ref, sys_ref_mod = build(garnet), build(garnet_mod)
     mapping = Dict("core" => collect(1:8), "unique_A" => [9], "unique_B" => [9])
@@ -604,8 +615,8 @@ end
 end
 
 @testset "Alchemical systems without a neighbor finder" begin
-    ff = MolecularForceField(joinpath(ff_dir, "ethanol_garnet.xml");
-                             custom_residue_templates=joinpath(ff_dir, "ethanol_garnet_residues.xml"))
+    ff = MolecularForceField(joinpath(ff_dir, "testing", "ethanol_garnet.xml");
+                custom_residue_templates=joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml"))
     sys = System(joinpath(data_dir, "ethanol_solv.pdb"), ff; dist_cutoff=1.0u"nm",
                  neighbor_finder_type=Nothing, strictness=:nowarn)
 
@@ -675,8 +686,8 @@ end
         @test pe(sys_mod) != pe(sys)
     end
 
-    ff = MolecularForceField(joinpath(ff_dir, "ethanol_garnet.xml");
-                             custom_residue_templates=joinpath(ff_dir, "ethanol_garnet_residues.xml"))
+    ff = MolecularForceField(joinpath(ff_dir, "testing", "ethanol_garnet.xml");
+                custom_residue_templates=joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml"))
     ethanol = System(joinpath(data_dir, "ethanol_solv.pdb"), ff; nonbonded_method=SetupPME(),
                      dist_cutoff=1.0u"nm", strictness=:nowarn)
     solute = collect(1:9)
@@ -691,16 +702,22 @@ end
 
     # End states that parametrise a bond type differently: its keys are left out, and refused
     #   by the plan, so that injecting a dictionary does not overwrite the B bonds with A values
-    garnet = joinpath(ff_dir, "ethanol_garnet.xml")
+    garnet = joinpath(ff_dir, "testing", "ethanol_garnet.xml")
     xml = read(garnet, String)
     pattern = r"(<Bond type1=\"C1\" type2=\"C2\" length=\"[^\"]*\" k=\")[^\"]*"
     @test occursin(pattern, xml)
     garnet_B = joinpath(mktempdir(), "ethanol_garnet.xml")
     write(garnet_B, replace(xml, pattern => s"\g<1>150000.0"))
-    ethanol_B = System(joinpath(data_dir, "ethanol_solv.pdb"),
-                       MolecularForceField(garnet_B; custom_residue_templates=joinpath(ff_dir,
-                                                         "ethanol_garnet_residues.xml"));
-                       nonbonded_method=SetupPME(), dist_cutoff=1.0u"nm", strictness=:nowarn)
+    ethanol_B = System(
+        joinpath(data_dir, "ethanol_solv.pdb"),
+        MolecularForceField(
+            garnet_B;
+            custom_residue_templates=joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml"),
+        );
+        nonbonded_method=SetupPME(),
+        dist_cutoff=1.0u"nm",
+        strictness=:nowarn,
+    )
     sys_AB = RelativeFESystem(ethanol, ethanol_B, 0.5, deepcopy(mapping), core_mapAB)
     k_key = only(k for k in keys(extract_parameters(ethanol)) if
                      occursin(r"^inter_HB_(C1/C2|C2/C1)_k$", k))
@@ -739,9 +756,9 @@ end
 @testset "Relative system with SETTLE" begin
     # The default constraint setup gives SETTLE for water and LINCS for the other
     #   constraints, each algorithm of the merged system should only get its own constraints
-    garnet = joinpath(ff_dir, "ethanol_garnet.xml")
+    garnet = joinpath(ff_dir, "testing", "ethanol_garnet.xml")
     ff = MolecularForceField(garnet;
-                custom_residue_templates=joinpath(ff_dir, "ethanol_garnet_residues.xml"))
+                custom_residue_templates=joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml"))
     systems = map((SetupSETTLE(), SetupLINCS())) do constraint_algorithm
         System(joinpath(data_dir, "ethanol_solv.pdb"), ff;
                nonbonded_method=SetupCoulombReactionField(), dist_cutoff=1.0u"nm",
@@ -767,7 +784,7 @@ end
     #   GPU may count differently, so the atoms are moved randomly by a little. Each call on
     #   the GPU gets other coordinates than the call before it, so that a call that used
     #   data of the call before would differ.
-    ff_solv = MolecularForceField(joinpath.(ff_dir, ["tip3p_standard.xml", "benzene.xml"])...)
+    ff_solv = MolecularForceField(joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])...)
     function abfe_system(AT)
         sys = System(joinpath(data_dir, "benzene_solv.pdb"), ff_solv;
                      nonbonded_method=SetupPME(), dist_cutoff=1.0u"nm", center_coords=false,

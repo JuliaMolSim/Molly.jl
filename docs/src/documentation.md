@@ -356,8 +356,8 @@ Here we carry out an energy minimization, simulate with a Langevin integrator in
 data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 T = Float32 # Float32 is much faster on GPU
 ff = MolecularForceField(
-    joinpath(data_dir, "force_fields", "ff99SBildn.xml"),
-    joinpath(data_dir, "force_fields", "tip3p_standard.xml"),
+    joinpath(data_dir, "force_fields", "amber14", "protein.ff14SB.xml"),
+    joinpath(data_dir, "force_fields", "amber14", "tip3p.xml"),
 )
 
 sys = System(
@@ -488,7 +488,7 @@ For example, water can be loaded from various formats:
 using Molly, Test
 
 data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
-ff = MolecularForceField(joinpath(data_dir, "force_fields", "tip3p_standard.xml"))
+ff = MolecularForceField(joinpath(data_dir, "force_fields", "tip3p.xml"))
 
 water_pdb  = System(joinpath(data_dir, "water_formats", "water.pdb" ), ff)
 water_cif  = System(joinpath(data_dir, "water_formats", "water.cif" ), ff)
@@ -748,7 +748,7 @@ using Statistics
 data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 ff = MolecularForceField(
     joinpath(data_dir, "force_fields", "ff99SBildn.xml"),
-    joinpath(data_dir, "force_fields", "tip3p_standard.xml"),
+    joinpath(data_dir, "force_fields", "tip3p.xml"),
 )
 
 sys = System(joinpath(data_dir, "6mrr_equil.pdb"), ff)

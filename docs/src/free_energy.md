@@ -234,7 +234,7 @@ data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 ff_dir = joinpath(data_dir, "force_fields")
 
 ff = MolecularForceField(
-    joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p_standard.xml"])...;
+    joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...;
     units=true,
 )
 
@@ -355,7 +355,7 @@ data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 ff_dir = joinpath(data_dir, "force_fields")
 
 ff = MolecularForceField(
-    joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p_standard.xml"])...;
+    joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...;
     units=true,
 )
 
@@ -449,7 +449,7 @@ ff_dir = joinpath(data_dir, "force_fields")
 trajs_dir = "./" # Or wherever you have saved the umbrella simulations
 
 ff = MolecularForceField(
-    joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p_standard.xml"])...;
+    joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...;
     units=true,
 )
 
@@ -871,7 +871,7 @@ data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 ff_dir   = joinpath(data_dir, "force_fields")
 
 # --- Force Field Setup ---
-ff = MolecularForceField(joinpath.(ff_dir, ["tip3p_standard.xml", "benzene.xml"])...; 
+ff = MolecularForceField(joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])...; 
                             units=true, float_type=FT)
 
 # --- Load Systems ---
@@ -950,14 +950,14 @@ data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 ff_dir     = joinpath(data_dir, "force_fields")
 
 # --- Force Field Setup ---
-ff_A = MolecularForceField(joinpath.(ff_dir, ["tip3p_standard.xml", 
-                                              "amber14/protein.ff14SB.xml"])...,
-                                        joinpath(data_dir, "ejm31.xml"),
+ff_A = MolecularForceField(joinpath.(ff_dir, ["amber14/protein.ff14SB.xml",
+                                              "amber14/tip3p.xml",
+                                              "testing/ejm31.xml"])...,
                                         ; units=true, float_type=FT)
 
-ff_B = MolecularForceField(joinpath.(ff_dir, ["tip3p_standard.xml", 
-                                              "amber14/protein.ff14SB.xml"])...,
-                                        joinpath(data_dir, "ejm50.xml")
+ff_B = MolecularForceField(joinpath.(ff_dir, ["amber14/protein.ff14SB.xml",
+                                              "amber14/tip3p.xml",
+                                              "testing/ejm50.xml"])...,
                                         ; units=true, float_type=FT)
 
 # --- Load Systems ---

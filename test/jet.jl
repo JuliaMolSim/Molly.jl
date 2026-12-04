@@ -40,7 +40,7 @@
     end
 
     ff_protein = MolecularForceField(
-        joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p_standard.xml"])...,
+        joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...,
     )
     jet_protein(; kwargs...) = System(joinpath(data_dir, "6mrr_equil.pdb"), ff_protein;
                                       float_type=Float32, kwargs...)

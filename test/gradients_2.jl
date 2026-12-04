@@ -127,7 +127,7 @@
     end
 
     ff = MolecularForceField(
-        joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p_standard.xml"])...;
+        joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...;
         units=false,
         strictness=:nowarn,
     )
@@ -1208,8 +1208,8 @@ end
 @testset "Parameters with units" begin
     function garnet_sys(AT, units)
         ff = MolecularForceField(
-            joinpath(ff_dir, "ethanol_garnet.xml");
-            custom_residue_templates=joinpath(ff_dir, "ethanol_garnet_residues.xml"),
+            joinpath(ff_dir, "testing", "ethanol_garnet.xml");
+            custom_residue_templates=joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml"),
             units=units,
         )
         return System(
@@ -1302,7 +1302,7 @@ end
 
     # The dispersion correction takes up the injected α, σ and ϵ, as does its λ version, so
     #   both match those of a system set up with the modified force field
-    xml = read(joinpath(ff_dir, "ethanol_garnet.xml"), String)
+    xml = read(joinpath(ff_dir, "testing", "ethanol_garnet.xml"), String)
     xml_mod = replace(xml,
         "name=\"alpha\" defaultValue=\"12.159626\"" =>
             "name=\"alpha\" defaultValue=\"$(modified["inter_DEXP_alpha"])\"",
@@ -1316,7 +1316,7 @@ end
     sys_rebuilt = System(
         joinpath(data_dir, "ethanol_garnet.pdb"),
         MolecularForceField(garnet_mod; units=false,
-            custom_residue_templates=joinpath(ff_dir, "ethanol_garnet_residues.xml"));
+            custom_residue_templates=joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml"));
         units=false, float_type=Float64, nonbonded_method=SetupCoulombReactionField(),
         dist_cutoff=1.0, dispersion_correction=true, strictness=:nowarn,
     )
@@ -1361,14 +1361,14 @@ end
     fs(sys) = from_device(forces(sys; n_threads=1))
     pme_of(sys) = only(inter for inter in values(sys.general_inters) if inter isa PME)
 
-    garnet_file = joinpath(ff_dir, "ethanol_garnet.xml")
+    garnet_file = joinpath(ff_dir, "testing", "ethanol_garnet.xml")
     # O2 is the water oxygen, O1 the ethanol oxygen
     charges_mod = ("O2" => -0.95, "O1" => -0.6)
     garnet_file_mod = ff_file_with_charges(garnet_file, charges_mod)
     function ethanol_solv_sys(ff_file, nonbonded_method; grad_safe=false, kwargs...)
         ff = MolecularForceField(
             ff_file;
-            custom_residue_templates=joinpath(ff_dir, "ethanol_garnet_residues.xml"),
+            custom_residue_templates=joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml"),
             units=false,
         )
         return System(
@@ -1520,7 +1520,7 @@ end
 
     # The alchemical atoms keep their λ and role, so their charges are still scaled by λ
     @testset "Alchemical $nb_name" for (nb_name, nonbonded_method) in nonbonded_methods
-        ff_files = joinpath.(ff_dir, ["tip3p_standard.xml", "benzene.xml"])
+        ff_files = joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])
         ff_files_mod = [ff_file_with_charges(ff_files[1], ("tip3p-O" => -0.9,)),
                         ff_file_with_charges(ff_files[2], ("BZNC1" => -0.2,))]
         benzene_sys(files) = System(joinpath(data_dir, "benzene_solv.pdb"),
@@ -1670,15 +1670,15 @@ end
                       grad_safe=(nonbonded_method isa SetupPME), dispersion_correction=true,
                       strictness=:nowarn)
     end
-    garnet_templates = joinpath(ff_dir, "ethanol_garnet_residues.xml")
-    sys_dexp = build(["ethanol_garnet.xml"], "ethanol_solv.pdb";
+    garnet_templates = joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml")
+    sys_dexp = build(["testing/ethanol_garnet.xml"], "ethanol_solv.pdb";
                      custom_residue_templates=garnet_templates)
-    sys_lj = build(["tip3p_standard.xml", "benzene.xml"], "benzene_solv.pdb")
+    sys_lj = build(["tip3p.xml", "testing/benzene.xml"], "benzene_solv.pdb")
     # A PME comes before the correction in the general interactions
-    sys_dexp_pme = build(["ethanol_garnet.xml"], "ethanol_solv.pdb";
+    sys_dexp_pme = build(["testing/ethanol_garnet.xml"], "ethanol_solv.pdb";
                          custom_residue_templates=garnet_templates,
                          nonbonded_method=SetupPME())
-    sys_lj_pme = build(["tip3p_standard.xml", "benzene.xml"], "benzene_solv.pdb";
+    sys_lj_pme = build(["tip3p.xml", "testing/benzene.xml"], "benzene_solv.pdb";
                        nonbonded_method=SetupPME())
     cases = (
         ("DEXP", sys_dexp, ("inter_DEXP_alpha", "inter_DEXP_beta", "atom_C1_σ", "atom_O1_ϵ"),
@@ -1715,7 +1715,7 @@ end
 end
 
 @testset "Gradients of a converted system" begin
-    ff_dexp = MolecularForceField(joinpath(ff_dir, "ethanol_garnet.xml"))
+    ff_dexp = MolecularForceField(joinpath(ff_dir, "testing", "ethanol_garnet.xml"))
     ff_water = MolecularForceField(joinpath(ff_dir, "tip4pfb.xml"))
 
     sys_vac = System(joinpath(data_dir, "ethanol_vac.pdb"), ff_dexp; float_type=Float32,

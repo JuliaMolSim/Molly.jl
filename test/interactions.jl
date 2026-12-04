@@ -2268,8 +2268,8 @@ end
     end
 
     @testset "setup" begin
-        ff = MolecularForceField(joinpath(ff_dir, "ethanol_garnet.xml");
-                    custom_residue_templates=joinpath(ff_dir, "ethanol_garnet_residues.xml"))
+        ff = MolecularForceField(joinpath(ff_dir, "testing", "ethanol_garnet.xml");
+                custom_residue_templates=joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml"))
         build(ec; kwargs...) = System(joinpath(data_dir, "ethanol_garnet.pdb"), ff;
                     nonbonded_method=SetupCoulombReactionField(exclusion_correction=ec),
                     dist_cutoff=1.0u"nm", kwargs...)
@@ -2300,7 +2300,7 @@ end
         SVector(71.2789625237053  , -18.668854487669485, -74.8618171164182  ),
     ] * u"kJ * mol^-1 * nm^-1"
 
-    ff = MolecularForceField(joinpath(ff_dir, "tip3p_standard.xml"))
+    ff = MolecularForceField(joinpath(ff_dir, "tip3p.xml"))
 
     for AT in array_list_metal
         for T in (Float64, Float32)
@@ -2456,7 +2456,7 @@ end
 end
 
 @testset "Coulomb constant and permittivity" begin
-    ff = MolecularForceField(joinpath(ff_dir, "tip3p_standard.xml"))
+    ff = MolecularForceField(joinpath(ff_dir, "tip3p.xml"))
     c0 = Molly.coulomb_const
     dist_cutoff = 0.9u"nm"
 

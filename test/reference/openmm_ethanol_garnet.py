@@ -11,7 +11,7 @@ data_dir = Path(__file__).resolve().parent.parent.parent / "data"
 pdb = app.PDBFile(str(data_dir / "ethanol_garnet.pdb"))
 
 templates = ElementTree.parse(
-    data_dir / "force_fields" / "ethanol_garnet_residues.xml"
+    data_dir / "force_fields" / "testing" / "ethanol_garnet_residues.xml"
 ).getroot()
 bonds = {
     residue.attrib["name"]: [
@@ -24,7 +24,7 @@ for residue in pdb.topology.residues():
     for atom_1, atom_2 in bonds[residue.name]:
         pdb.topology.addBond(atoms[atom_1], atoms[atom_2])
 
-force_field = app.ForceField(str(data_dir / "force_fields" / "ethanol_garnet.xml"))
+force_field = app.ForceField(str(data_dir / "force_fields" / "testing" / "ethanol_garnet.xml"))
 system = force_field.createSystem(
     pdb.topology,
     nonbondedMethod=app.CutoffPeriodic,

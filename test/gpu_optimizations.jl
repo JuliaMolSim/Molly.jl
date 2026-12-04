@@ -186,7 +186,7 @@
 
         @testset "Setup-time tile launch autotune" begin
 
-            ff = MolecularForceField(joinpath(ff_dir, "tip3p_standard.xml"); units=true)
+            ff = MolecularForceField(joinpath(ff_dir, "tip3p.xml"); units=true)
             simulator = VelocityVerlet(dt=T(0.001))
             setup_sys(; autotune_launch=true, launch_config=Molly.TileLaunchConfig()) = System(
                 joinpath(data_dir, "water_3mol_cubic.pdb"),

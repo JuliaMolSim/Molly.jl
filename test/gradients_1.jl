@@ -386,7 +386,7 @@ end
 @testset "Differentiable PME" begin
     T = Float64
     ff = MolecularForceField(
-        joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p_standard.xml"])...,
+        joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...,
         units=false,
     )
 

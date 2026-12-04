@@ -42,7 +42,7 @@ scheduler = Molly.DefaultLambdaScheduler(dual=true, intraLJ=true)
 data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 ff_dir   = joinpath(data_dir, "force_fields")
 ff = MolecularForceField(
-    joinpath.(ff_dir, ["tip3p_standard.xml", "benzene.xml"])...;
+    joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])...;
     units=true,
     float_type=FT,
 )
