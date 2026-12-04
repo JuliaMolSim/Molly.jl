@@ -1313,29 +1313,39 @@ doing what the coordinate updates and `langevin_o_step!` do between the velocity
 position constraints. With `store` the coordinates before the step are stored in
 `coord_storage` and minus the coordinates after the step divided by `dt` in `vel_storage`,
 for `apply_position_constraints_wrap!`. Without `store` the coordinates are wrapped into
-the box, as there are no constraints to apply first.
+the box, as there are no constraints to apply first. The counter `philox_ctr1` of the noise
+is a `UInt64`, or in a GPU graph, which keeps numbers fixed, an array of one on the device,
+see `philox_counter`. With a `UInt64`, the counter of the next step is stored in
+`next_ctr` if that is an array, to keep a counter on the device up to date without a
+launch.
 Each step of the host launching work costs about as much as a small kernel takes to run,
 so this is one launch rather than five.
 =#
+@inline philox_counter(ctr::UInt64) = ctr
+@inline philox_counter(ctr) = @inbounds ctr[1]
+
 function langevin_aoa_step!(coords, vels, coord_storage, vel_storage, vel_scales,
-                            noise_scales, dt_div2, dt, philox_ctr1::UInt64,
+                            noise_scales, dt_div2, dt, philox_ctr1, next_ctr,
                             philox_key::UInt64, boundary, ::Type{FT},
                             ::Val{store}) where {FT, store}
     backend = get_backend(vels)
     kernel! = langevin_aoa_kernel!(backend, 256)
     launch_kernel!(kernel!, coords, vels, coord_storage, vel_storage, vel_scales,
-                   noise_scales, dt_div2, dt, philox_ctr1, philox_key, boundary, Val(FT),
-                   Val(store); ndrange=length(vels))
+                   noise_scales, dt_div2, dt, philox_ctr1, next_ctr, philox_key, boundary,
+                   Val(FT), Val(store); ndrange=length(vels))
     return vels
 end
 
 @kernel inbounds=true function langevin_aoa_kernel!(coords,
                     vels::AbstractVector{SVector{D, C}}, coord_storage, vel_storage,
                     @Const(vel_scales), @Const(noise_scales), dt_div2, dt,
-                    philox_ctr1::UInt64, philox_key::UInt64, boundary, ::Val{FT},
+                    philox_ctr1, next_ctr, philox_key::UInt64, boundary, ::Val{FT},
                     ::Val{store}) where {D, C, FT, store}
     i = @index(Global, Linear)
     natoms = length(vels) % UInt64
+    if !isnothing(next_ctr) && i == 1
+        next_ctr[1] = philox_ctr1 + one(UInt64)
+    end
     if i <= length(vels)
         x = coords[i]
         if store
@@ -1343,7 +1353,8 @@ end
         end
         v = vels[i]
         x = muladd(dt_div2, v, x)
-        noise = randn_svec(SVector{D, FT}, i % UInt64, philox_ctr1, philox_key, natoms)
+        noise = randn_svec(SVector{D, FT}, i % UInt64, philox_counter(philox_ctr1),
+                           philox_key, natoms)
         v = muladd(vel_scales[i], v, noise * noise_scales[i])
         vels[i] = v
         x = muladd(dt_div2, v, x)

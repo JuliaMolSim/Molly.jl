@@ -14,7 +14,9 @@ This extension only holds what is specific to CUDA:
   the pairwise interactions,
 - the result of the displacement check of the neighbor lists in pinned memory that the
   device writes to, and an event that the host waits on,
-- device selection for replica exchange.
+- device selection for replica exchange,
+- the graphs that the integrator kernels are replayed as, see the `gpu_graphs` keyword of
+  `simulate!`.
 """
 module MollyCUDAExt
 
@@ -132,6 +134,28 @@ resynchronize!(x, synchronizing, stream) = x
 
 # The gradients of the forces are found without the side stream
 Molly.concurrent_gpu_forces(sys::System{<:Any, <:CuArray}) = !sys.grad_safe
+
+## Graphs of the integrator steps, see `Molly.replay!`
+
+Molly.supports_step_graphs(::CUDABackend) = true
+
+# The graph of the kernels that `f` launches, updating `graph` to it if that is possible
+function Molly.capture_step_graph(::CUDABackend, f, graph)
+    captured = CUDA.capture(f)
+    if !isnothing(graph) && CUDA.update(graph, captured; throw_error=false)
+        return graph
+    end
+    return CUDA.instantiate(captured)
+end
+
+# Errors of stream capture, not others such as running out of memory
+function Molly.is_capture_error(::CUDABackend, e)
+    return e isa CUDA.CaptureError || (e isa CuError &&
+        CUDA.CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED <= e.code <=
+        CUDA.CUDA_ERROR_STREAM_CAPTURE_WRONG_THREAD)
+end
+
+Molly.launch_step_graph(::CUDABackend, graph) = CUDA.launch(graph)
 
 ## Displacement check
 

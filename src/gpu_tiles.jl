@@ -3693,10 +3693,11 @@ end
 Two buffers for the center of mass momentum, used in turn by `remove_CM_motion!` so that it
 does not allocate and zero one each time it is called, which is every step by default.
 The kernel that removes the center of mass velocity zeroes the buffer that the next call
-accumulates into. They are kept per task, since each task has its own queue.
+accumulates into. A third is used by GPU graphs, see `remove_CM_motion!`. They are kept per
+task, since each task has its own queue.
 =#
 mutable struct CMMomentumScratch{A}
-    buffers::NTuple{2, A}
+    buffers::NTuple{3, A}
     current::Int
     device::Int
 end
@@ -3708,8 +3709,7 @@ function cm_momentum_scratch(backend, ::Type{T}, ::Val{D}) where {T, D}
     device = KI.device(backend)
     A = typeof(KernelAbstractions.zeros(backend, T, 0))
     if !(scratch isa CMMomentumScratch{A}) || scratch.device != device
-        buffers = (KernelAbstractions.zeros(backend, T, D),
-                   KernelAbstractions.zeros(backend, T, D))
+        buffers = ntuple(_ -> KernelAbstractions.zeros(backend, T, D), 3)
         scratch = CMMomentumScratch{A}(buffers, 1, device)
         tls[key] = scratch
     end
@@ -3725,9 +3725,18 @@ function remove_CM_motion!(sys::System{D, <:AbstractGPUArray, T}) where {D, T}
     end
     M = unit(zero(eltype(eltype(sys.velocities))) * zero(sys.total_mass))
     scratch = cm_momentum_scratch(backend, T, Val(D))
-    cm_momentum = scratch.buffers[scratch.current]
-    next_cm_momentum = scratch.buffers[3 - scratch.current]
-    scratch.current = 3 - scratch.current
+    # A graph keeps the buffers it was captured with, while calls outside graphs can come
+    #   between its launches, so a graph accumulates into a buffer of its own and zeroes it
+    #   after use. It also zeroes one of the other two, which does no harm.
+    capturing = graph_capturing()
+    if capturing
+        cm_momentum = scratch.buffers[3]
+        next_cm_momentum = scratch.buffers[scratch.current]
+    else
+        cm_momentum = scratch.buffers[scratch.current]
+        next_cm_momentum = scratch.buffers[3 - scratch.current]
+        scratch.current = 3 - scratch.current
+    end
     n_threads = 256
     launch_kernel!(cm_momentum_kernel!(backend, n_threads), cm_momentum, sys.velocities,
                    masses(sys), Val(D); ndrange=length(sys))
@@ -3736,5 +3745,6 @@ function remove_CM_motion!(sys::System{D, <:AbstractGPUArray, T}) where {D, T}
                    cm_momentum, next_cm_momentum, sys.virtual_site_flags, sys.total_mass,
                    Val(M), Val(!isempty(sys.virtual_sites)), Val(D);
                    ndrange=max(length(sys), D))
+    capturing && fill!(cm_momentum, zero(T))
     return sys
 end
