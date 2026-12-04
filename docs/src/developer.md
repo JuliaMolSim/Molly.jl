@@ -137,7 +137,9 @@ This assumes the corresponding parameters in the force field file do not need ne
 
 ### Furman-Wales smoothness correction
 
-In this code, `smoothness_correction=true` enables additional seventh-degree tapers for selected bond-order and bonded-interaction cutoffs.
+In this code, `smoothness_correction=true` combines corrections from [Furman and Wales (2019)](https://doi.org/10.1021/acs.jpclett.9b02810) and [Furman and Wales (2020)](https://doi.org/10.1063/5.0013906).
+The 2019 corrections use seventh-degree tapering functions to smooth selected bond-order and bonded-interaction cutoffs.
+The additional 2020 corrections smooth the lone-pair count and SBO-to-SBO2 mapping and introduce a cubic bending factor for the torsion energy.
 These corrections are disabled by default; see [Furman and Wales smoothness correction](@ref).
 
 The function `smoothness_taper(x, a, b)` returns an ascending taper value, as well as its derivative with respect to `x`.
@@ -162,6 +164,19 @@ This differs from the description in the Furman paper, which states that a ``0.9
 The implementation also tapers the activation of the C–O triple-bond correction, which is not performed in the original paper.
 Its energy is multiplied by an ascending taper over the corrected total bond order interval ``[0.9, 1.0]``, replacing the abrupt activation at ``BO = 1``. 
 The taper is exactly one above ``BO = 1``, so the existing functional form is retained there.
+
+The SBO-to-SBO2 mapping uses an increasing quintic tapering function with the interval specified in Figure 1(c) of [Furman and Wales 2020](https://doi.org/10.1063/5.0013906).
+For the interval ``-0.2 < \mathrm{SBO} < 2.2``, the function `smooth_sbo2` uses ``t = (\mathrm{SBO} + 0.2)/2.4`` and ``\mathrm{SBO2} = 2t^3(10 - 15t + 6t^2)``.
+SBO2 is zero below this interval and two above it, with the first two derivatives vanishing at both endpoints.
+Note that the polynomial sign and clipping bounds differ between equations (5a) to (5c) and Figure 1(c).
+This code follows Figure 1(c), using an increasing quintic over ``[-0.2, 2.2]``.
+
+The torsion energy uses the bending factor ``(\sin\Theta_{ijk}\sin\Theta_{jkl})^3``, also following [Furman and Wales 2020](https://doi.org/10.1063/5.0013906).
+This makes the torsion contribution decay faster as either bending angle approaches zero or π.
+
+The lone-pair count uses a smooth staircase with ``\lambda = 0.8``, multiplied by an ascending seventh-degree taper over ``|\Delta^e| \in [1.5, 2.3]``.
+Note that the sign and step spacing differ between equations (3a) to (3b) and Figure 1(a); this code follows Figure 1(a) of [Furman and Wales 2020](https://doi.org/10.1063/5.0013906).
+The count and its derivative feed the lone-pair, coordination and valence-angle calculations.
 
 All tapered terms also include the corresponding chain rule terms in their analytical force derivatives.
 
