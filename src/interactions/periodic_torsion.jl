@@ -116,11 +116,10 @@ end
     ab, bc, cd, cross_ab_bc, cross_bc_cd, bc_norm, θ = torsion_vectors(
                                         coords_i, coords_j, coords_k, coords_l, boundary)
     # The forces are linear in the derivative with respect to the angle, so the terms are
-    #   summed before the forces are found
-    dEdθ = periodic_torsion_dEdθ(d.periodicities[1], d.phases[1], d.ks[1], θ)
-    for i in 2:N
-        dEdθ += periodic_torsion_dEdθ(d.periodicities[i], d.phases[i], d.ks[i], θ)
-    end
+    #   summed before the forces are found. Terms are unrolled via indexes for local memory
+    dEdθ = sum(ntuple(Val(N)) do i
+        periodic_torsion_dEdθ(d.periodicities[i], d.phases[i], d.ks[i], θ)
+    end)
     fi, fj, fk, fl = torsion_forces(dEdθ, ab, bc, cd, cross_ab_bc, cross_bc_cd, bc_norm)
     return SpecificForce4Atoms(fi, fj, fk, fl)
 end
@@ -128,13 +127,9 @@ end
 @inline function potential_energy(d::PeriodicTorsion{N}, coords_i, coords_j, coords_k,
                                   coords_l, boundary, args...) where N
     θ = torsion_angle(coords_i, coords_j, coords_k, coords_l, boundary)
-    k1 = d.ks[1]
-    E = k1 + k1 * cos((d.periodicities[1] * θ) - d.phases[1])
-    for i in 2:N
-        k = d.ks[i]
-        E += k + k * cos((d.periodicities[i] * θ) - d.phases[i])
-    end
-    return E
+    return sum(ntuple(Val(N)) do i
+        d.ks[i] + d.ks[i] * cos((d.periodicities[i] * θ) - d.phases[i])
+    end)
 end
 
 @doc raw"""
@@ -316,10 +311,9 @@ end
 
 @inline function periodic_torsion_force_λ(d, λs, ab, bc, cd, cross_ab_bc, cross_bc_cd,
                                           bc_norm, θ, ::Val{N}) where N
-    dEdθ = λs[1] * periodic_torsion_dEdθ(d.periodicities[1], d.phases[1], d.ks[1], θ)
-    for i in 2:N
-        dEdθ += λs[i] * periodic_torsion_dEdθ(d.periodicities[i], d.phases[i], d.ks[i], θ)
-    end
+    dEdθ = sum(ntuple(Val(N)) do i
+        λs[i] * periodic_torsion_dEdθ(d.periodicities[i], d.phases[i], d.ks[i], θ)
+    end)
     fi, fj, fk, fl = torsion_forces(dEdθ, ab, bc, cd, cross_ab_bc, cross_bc_cd, bc_norm)
     return SpecificForce4Atoms(fi, fj, fk, fl)
 end
@@ -342,9 +336,7 @@ end
 end
 
 @inline function periodic_torsion_pe_λ(d, λs, θ, ::Val{N}) where N
-    pe = λs[1] * (d.ks[1] + d.ks[1] * cos((d.periodicities[1] * θ) - d.phases[1]))
-    for i in 2:N
-        pe += λs[i] * (d.ks[i] + d.ks[i] * cos((d.periodicities[i] * θ) - d.phases[i]))
-    end
-    return pe
+    return sum(ntuple(Val(N)) do i
+        λs[i] * (d.ks[i] + d.ks[i] * cos((d.periodicities[i] * θ) - d.phases[i]))
+    end)
 end
