@@ -1207,7 +1207,7 @@ Atom properties can be accessed, e.g. `atom_i.σ`.
 If you want to use `velocity_i` and `velocity_j` you should set `Molly.pairwise_uses_velocity(::MyPairwiseInter) = true`, otherwise the velocities are passed as `nothing` for speed.
 `step_n` is the step number in the simulator, allowing time-dependent interactions.
 Beware that this step counter starts from 1 every time [`simulate!`](@ref) is called unless you give the `init_step` argument, and can also be 0 to calculate forces before the first step.
-It also doesn't work with [`simulate_remd!`](@ref).
+It also doesn't work with [`Molly.simulate_remd!`](@ref).
 
 Typically the force function is where most computation time is spent during the simulation, so consider optimising this function if you want high performance.
 One nice feature of Molly is that this function will work on both the CPU and the GPU.
@@ -1629,12 +1629,13 @@ end
 See more [in the source code](https://github.com/JuliaMolSim/Molly.jl/blob/master/src/simulators.jl), for example how to apply constraints to coordinates and velocities.
 To use your custom simulator, give it as the second argument when calling [`simulate!`](@ref).
 
-To define your own replica exchange simulator, first define a `struct`:
+To define your own replica exchange simulator, first define a `struct`.
+It must have the fields `dt` and `exchange_time`, which are used to divide the simulation into exchange cycles.
+Each state is propagated with the integrator of its [`ThermoState`](@ref).
 ```julia
 struct MyREMDSimulator
     dt # Time step
     exchange_time # Time between exchanges
-    simulators # A list of simulators to use for each replica e.g. Langevin
     # Other properties of the simulation
 end
 ```
@@ -1660,7 +1661,7 @@ end
 The above function returns `Δ`, the argument of the acceptance rate that is logged by [`ReplicaExchangeLogger`](@ref), and a boolean indicating whether the exchange was successful.
 
 Then, define a method for the [`simulate!`](@ref) function to perform the parallel simulation.
-This does any initial setup such as assigning velocities then uses [`simulate_remd!`](@ref) to run the simulation:
+This does any initial setup such as assigning velocities then uses [`Molly.simulate_remd!`](@ref) to run the simulation:
 ```julia
 function Molly.simulate!(sys::ReplicaSystem,
                          sim::MyREMDSimulator,
@@ -1668,7 +1669,7 @@ function Molly.simulate!(sys::ReplicaSystem,
                          rng=Random.default_rng(),
                          n_threads::Integer=Threads.nthreads())
     # Do any initial setup if necessary
-    simulate_remd!(sys, sim, n_steps; rng=rng, n_threads=n_threads)
+    return Molly.simulate_remd!(sys, sim, n_steps; rng=rng, n_threads=n_threads)
 end
 ```
 

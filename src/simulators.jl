@@ -16,12 +16,12 @@ export
     MTSIntegrator,
     MTSLangevinIntegrator,
     ReplicaExchangeMD,
-    simulate_remd!,
     MetropolisMonteCarlo
 
 @public shortcut_sim,
     NaNSimulationError,
     remd_exchange!,
+    simulate_remd!,
     random_uniform_translation!,
     random_normal_translation!
 
@@ -373,7 +373,7 @@ For simulators that run for a given period of time, the third argument can eithe
 Energy minimizers such as [`SteepestDescentMinimizer`](@ref) do not take a third argument.
 Custom simulators should implement this function.
 For a [`ReplicaSystem`](@ref) and [`ReplicaExchangeMD`](@ref) this calls
-[`simulate_remd!`](@ref).
+[`Molly.simulate_remd!`](@ref).
 
 # Arguments
 - `n_threads=Threads.nthreads()`: the number of threads to run the simulation on, only
@@ -2985,7 +2985,7 @@ A generalized simulator for Replica Exchange Molecular Dynamics (REMD).
 See [Sugita and Okamoto 1999](https://doi.org/10.1016/S0009-2614(99)01123-9).
 Handles Temperature REMD, Hamiltonian REMD, or multi-dimensional combinations 
 automatically based on the definitions in the [`ThermoState`](@ref)s of the [`ReplicaSystem`](@ref).
-Run with [`simulate!`](@ref) or [`simulate_remd!`](@ref), with exchanges attempted by
+Run with [`simulate!`](@ref) or [`Molly.simulate_remd!`](@ref), with exchanges attempted by
 [`Molly.remd_exchange!`](@ref).
 
 # Arguments
@@ -3113,7 +3113,7 @@ function remd_exchange!(sys::ReplicaSystem,
 end
 
 # Total steps, exchange cycles, steps per cycle and steps left over after the last cycle
-function remd_schedule(remd_sim::ReplicaExchangeMD, n_steps_or_time)
+function remd_schedule(remd_sim, n_steps_or_time)
     n_steps = calc_n_steps(n_steps_or_time, remd_sim.dt)
     # In steps, not in time, and rounded: dividing times floors a float, which gave 49 cycles for
     #   500 steps of 2 fs with a 0.02 ps exchange time, and `cld` rounds 0.1 ps / 1 fs up to 101
@@ -3154,7 +3154,7 @@ function check_remd_history_inters(sys::ReplicaSystem)
 end
 
 # Attempt exchanges between neighbouring states, alternating which pairs are tried every cycle
-function remd_exchange_sweep!(sys::ReplicaSystem, remd_sim::ReplicaExchangeMD, cycle::Integer,
+function remd_exchange_sweep!(sys::ReplicaSystem, remd_sim, cycle::Integer,
                               step_n::Integer, run_loggers, n_threads::Integer, rng)
     log_exchanges = run_loggers != false && !isnothing(sys.exchange_logger)
     n_attempts = 0
@@ -3186,10 +3186,8 @@ function finish_remd!(sys::ReplicaSystem, n_steps, n_attempts, init_step, run_lo
 end
 
 @doc raw"""
-    simulate_remd!(sys::ReplicaSystem, remd_sim::ReplicaExchangeMD, n_steps::Integer;
-                   <keyword arguments>)
-    simulate_remd!(sys::ReplicaSystem, remd_sim::ReplicaExchangeMD, sim_time;
-                   <keyword arguments>)
+    simulate_remd!(sys::ReplicaSystem, remd_sim, n_steps::Integer; <keyword arguments>)
+    simulate_remd!(sys::ReplicaSystem, remd_sim, sim_time; <keyword arguments>)
 
 Run a Replica Exchange Molecular Dynamics (REMD) simulation on a multiple-replica system.
 
@@ -3197,8 +3195,9 @@ The simulation divides the total `n_steps` into cycles based on the time step an
 
 # Arguments
 - `sys::ReplicaSystem`: the partitioned system containing the replicas and thermodynamic states.
-- `remd_sim::ReplicaExchangeMD`: the simulator containing the specific time step and exchange
-    time interval.
+- `remd_sim`: the simulator, such as [`ReplicaExchangeMD`](@ref). A custom simulator must
+    have the fields `dt`, the time step, and `exchange_time`, the time between exchange
+    attempts, and a method for [`Molly.remd_exchange!`](@ref), which attempts the exchanges.
 - `n_steps::Integer` or `sim_time`: the total number of steps or time to simulate for each replica.
 - `n_threads::Integer=Threads.nthreads()`: the total number of threads to use, which are
     equally partitioned among the individual replicas.
@@ -3224,7 +3223,7 @@ and loggers, so `sys.replica_loggers[k]` records whichever replica is in state `
 [`ReplicaSystem`](@ref) is returned, so use the returned value on both CPU and GPU.
 """
 function simulate_remd!(sys::ReplicaSystem,
-                        remd_sim::ReplicaExchangeMD,
+                        remd_sim,
                         n_steps_or_time;
                         n_threads::Integer=Threads.nthreads(),
                         run_loggers=true,
@@ -3308,7 +3307,7 @@ function remd_propagate_cpu!(sys::ReplicaSystem, general_inters, integrators, co
 end
 
 function simulate_remd!(sys::ReplicaSystem{<:Any, <:AbstractGPUArray},
-                        remd_sim::ReplicaExchangeMD,
+                        remd_sim,
                         n_steps_or_time;
                         n_threads::Integer=Threads.nthreads(),
                         run_loggers=true,
