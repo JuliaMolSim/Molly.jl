@@ -1275,11 +1275,11 @@ function velocity_force_step!(vels, forces, masses, dt)
     return vels
 end
 
-@kernel inbounds=true function velocity_force_step_kernel!(vels, @Const(forces), @Const(masses),
-                                                           dt)
+@kernel inbounds=true function velocity_force_step_kernel!(vels::AbstractVector{SVector{D, C}}, @Const(forces), @Const(masses),
+                                                           dt) where {D, C}
     i = @index(Global, Linear)
     if i <= length(vels)
-        vels[i] = vels[i] + calc_accels(forces[i], masses[i]) * dt
+        vels[i] = vels[i] + uconvert.(unit(C), calc_accels(forces[i], masses[i]) * dt)
     end
 end
 

@@ -126,13 +126,13 @@ otherwise the velocities are updated from the forces in one kernel, see
 `velocity_force_step!`, which is used when the integrator steps are fused and the
 accelerations are not checked. The results are the same.
 =#
-function kick_velocities!(vels, accels, forces, masses, dt, store_accels::Bool,
-                          update_accels::Bool=true)
+function kick_velocities!(vels::AbstractVector{SVector{D, C}}, accels, forces, masses, dt, store_accels::Bool,
+                          update_accels::Bool=true) where {D, C}
     if store_accels
         if update_accels
             accels .= calc_accels.(forces, masses)
         end
-        vels .+= accels .* dt
+        vels .+= (a -> uconvert.(unit(C), a * dt)).(accels)
     else
         velocity_force_step!(vels, forces, masses, dt)
     end
