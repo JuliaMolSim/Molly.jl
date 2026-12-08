@@ -13,7 +13,6 @@ This is the default and currently supported ReaxFF version.
 """
 struct ReaxFF2008 <: AbstractReaxFFVersion end
 
-
 struct GeneralParameters{T}
     p_boc1::T 
     p_boc2::T  
@@ -62,7 +61,6 @@ function GeneralParameters(; p_boc1::T, p_boc2::T, p_coa2::T,  p_trip4::T,  p_tr
     )
 end
 
-
 struct AtomParameters{T}
     ro_sigma::T
     Val::T
@@ -100,7 +98,6 @@ function AtomParameters(; ro_sigma::T, Val::T, atom_mass::T, r_vdW::T, D_ij::T, 
     )
 end
 
-
 struct BondParameters{T}
     De_sigma::T
     De_pi::T
@@ -133,7 +130,6 @@ function Base.zero(::Type{BondParameters{T}}) where T
     )
 end
 
-
 struct OffDiagonalParameters{T}
     D_ij::T
     r_vdW::T
@@ -157,7 +153,6 @@ function Base.zero(::Type{OffDiagonalParameters{T}}) where T
         zero(T), zero(T), zero(T), zero(T), zero(T), zero(T), zero(T), zero(T), false
     )
 end
-
 
 struct AngleEntry
     index::Int
@@ -215,7 +210,6 @@ function flatten_angle_parameters(
     return angle_entries, flat_list
 end
 
-
 struct TorsionParameters{T}
     V1::T
     V2::T
@@ -237,7 +231,6 @@ function Base.zero(::Type{TorsionParameters{T}}) where T
     )
 end
 
-
 struct HBondParameters{T}
     r_hb::T
     p_hb1::T
@@ -258,7 +251,6 @@ function Base.zero(::Type{HBondParameters{T}}) where T
     )
 end
 
-
 struct GlobalParameters{T}
     bo_cutoff::T            # cutoff threshold for uncorrected bond orders
     bond_dist_cutoff::T     # close neighbor list finder distance
@@ -273,7 +265,6 @@ function GlobalParameters(; bo_cutoff::T, bond_dist_cutoff::T, valence_cutoff::T
         bo_cutoff, bond_dist_cutoff, valence_cutoff, valence_prod_cutoff, hbond_bo_cutoff, hbond_dist_cutoff
     )
 end
-
 
 struct TaperParameters{T}
     Tap_0::T
@@ -290,12 +281,10 @@ function TaperParameters(; Tap_0::T, Tap_1::T, Tap_2::T, Tap_3::T, Tap_4::T, Tap
     return TaperParameters{T}(Tap_0, Tap_1, Tap_2, Tap_3, Tap_4, Tap_5, Tap_6, Tap_7)
 end
 
-
 struct ReaxFF2008Params{T}
     atom_map::Dict{String, Int}
     angle_parameters::Array{Union{Vector{AngleParameters{T}}, Nothing}, 3}
 end
-
 
 struct DeviceParams{GP, AP, BP, OP, AE, AGP, TP, HP, GLP, TAP, HD, HA}
     general_parameters::GP
@@ -311,7 +300,6 @@ struct DeviceParams{GP, AP, BP, OP, AE, AGP, TP, HP, GLP, TAP, HD, HA}
     h_bond_donors::HD
     h_bond_acceptors::HA
 end
-
 
 mutable struct ReaxFF2008State{T, VI, MI, MT, VT, AF}
     n_atoms::Int
@@ -366,7 +354,6 @@ mutable struct ReaxFF2008State{T, VI, MI, MT, VT, AF}
     n_bond_pairs::VI
     group_forces::AF
 end
-
 
 function empty_state(
     ::Type{T},
@@ -433,7 +420,6 @@ function empty_state(
     )
 end
 
-
 """
     ReaxFF(; force_field_file, version=ReaxFF2008(), float_type=Float64,
             array_type=Array, smoothness_correction=false,
@@ -479,7 +465,6 @@ mutable struct ReaxFF{V<:AbstractReaxFFVersion, T, AT, DP, S, SC}
     system_assigned::Bool
     smoothness_correction::Val{SC}
 end
-
 
 """
     System(coord_file_path::AbstractString, reaxff::ReaxFF; eem_tolerance=1e-6,
@@ -778,7 +763,6 @@ function System(coord_file_path::AbstractString,
     return sys
 end
 
-
 function read_reaxff_force_field(
     file::AbstractString,
     ::Type{T},
@@ -885,7 +869,6 @@ function read_reaxff_force_field(
             push!(atom_parameters, atmp)
         end
 
-
         # Bond parameters block
         l = strip(readline(f))
         if !occursin("Nr of bonds", l)
@@ -946,7 +929,6 @@ function read_reaxff_force_field(
             bond_parameters[at_1, at_2] = bndp
             bond_parameters[at_2, at_1] = bndp
         end
-
 
         # Off diagonal terms parameters block is optional
         # Next block could be either off-diagonal terms OR angle terms
@@ -1069,7 +1051,6 @@ function read_reaxff_force_field(
             end
         end
 
-
         # Torsion terms parameters block
         l = strip(readline(f))
         if !occursin("Nr of torsions", l)
@@ -1131,7 +1112,6 @@ function read_reaxff_force_field(
                 end
             end
         end
-
 
         # Hydrogen bonds terms parameters block
         # This block is optional => check if end-of-file reached
@@ -1241,7 +1221,6 @@ function read_reaxff_force_field(
     end
 end
 
-
 function ReaxFF(; version::V=ReaxFF2008(), 
                   force_field_file::AbstractString,
                   float_type::Type{T}=Float64,
@@ -1274,7 +1253,6 @@ function ReaxFF(; version::V=ReaxFF2008(),
 
     return inter
 end
-
 
 function init_reaxff_state!(
     inter::ReaxFF{ReaxFF2008, T, AT},
@@ -1419,7 +1397,6 @@ function init_reaxff_state!(
     )
 end
 
-
 function clear_reaxff_state!(
     inter::ReaxFF{ReaxFF2008, T}
 ) where T
@@ -1431,7 +1408,6 @@ function clear_reaxff_state!(
     
     inter.state.energy = zero(T)
 end
-
 
 @inline function add_force!(forces::AbstractMatrix, force, i, group)
     @inbounds for n in 1:3
@@ -1447,7 +1423,6 @@ end
 
 reaxff_kernel_forces(inter, backend) = inter.state.forces
 reaxff_kernel_forces(inter, ::KernelAbstractions.CPU) = inter.state.group_forces
-
 
 @inline function write_force_BO(
     coords,
@@ -1528,7 +1503,6 @@ reaxff_kernel_forces(inter, ::KernelAbstractions.CPU) = inter.state.group_forces
     end
 end
 
-
 @inline function write_force_Θ(
     forces,
     i,
@@ -1544,7 +1518,6 @@ end
     add_force!(forces, dE_dΘ .* dΘ_drj, j, group)
     add_force!(forces, dE_dΘ .* dΘ_drk, k, group)
 end
-
 
 @inline function write_force_ω(
     forces,
@@ -1564,7 +1537,6 @@ end
     add_force!(forces, dE_dω .* dw_drk, k, group)
     add_force!(forces, dE_dω .* dw_drl, l, group)
 end
-
 
 function write_force_rij(
     inter::ReaxFF{ReaxFF2008},
@@ -1668,7 +1640,6 @@ end
     end
 end
 
-
 function resolve_forces!(
     inter::ReaxFF{ReaxFF2008},
     sys::System,
@@ -1718,9 +1689,7 @@ function resolve_forces!(
     )
 end
 
-
 @inline positive_pow(x, y) = exp(y * log(x))
-
 
 @inline function smoothness_taper(x::T, x_min, x_max) where {T}
     if x <= x_min
@@ -1737,7 +1706,6 @@ end
 
     return value, derivative
 end
-
 
 # Increasing quintic tapering function used to smooth the SBO-to-SBO2 conversion
 @inline function smooth_sbo2(SBO::T) where {T}
@@ -1759,7 +1727,6 @@ end
     return value, derivative
 end
 
-
 @inline function smooth_lone_pairs(Δ_e::T) where {T}
     x = abs(Δ_e)
     x_min = T(1.5)
@@ -1779,7 +1746,6 @@ end
 
     return -sign(Δ_e) * value * taper, -(derivative * taper + value * dtaper)
 end
-
 
 @inline function bond_order(
     atmp,
@@ -1871,7 +1837,6 @@ end
 
     return BO′, BO′_π, BO′_ππ, dBO′_dr, dBOπ′_dr, dBOππ′_dr
 end
-
 
 @inline function bond_order_correction(
     BO′::T,
@@ -2105,7 +2070,6 @@ end
     return BO, BO_σ, BO_π, BO_ππ
 end
 
-
 @kernel function compact_bond_pairs_kernel!(
     bond_pair_indices,
     n_bond_pairs,
@@ -2135,7 +2099,6 @@ end
         end
     end
 end
-
 
 @kernel_and_item function bond_kernel(
     nbrs_list,
@@ -2228,7 +2191,6 @@ end
     end
 end
 
-
 @kernel function update_Δ_prime_kernel(
     coordn′,
     atmp,
@@ -2246,7 +2208,6 @@ end
         Δ′_boc[ti] = c - val_boc_i
     end
 end
-
 
 @kernel_and_item function bond_correction_kernel(
     atid,
@@ -2359,7 +2320,6 @@ end
     end
 end
 
-
 @kernel function update_Δ_kernel(
     coordn,
     atmp,
@@ -2387,7 +2347,6 @@ end
         Δ_boc[ti] = c - val_boc
     end
 end
-
 
 function bonds!(
     inter::ReaxFF{ReaxFF2008, T},
@@ -2586,7 +2545,6 @@ function bonds!(
     end
 end
 
-
 @kernel_and_item function lone_pairs_kernel(
     atmp,
     atid,
@@ -2660,7 +2618,6 @@ end
     end
 end
 
-
 function lone_pairs!(
     inter::ReaxFF{ReaxFF2008, T},
     backend;
@@ -2708,7 +2665,6 @@ function lone_pairs!(
         scalar_setindex!(inter.state.energy_components, E_lp, 3)
     end
 end
-
 
 @kernel_and_item function ovun_kernel(
     fill_pos,
@@ -2858,7 +2814,6 @@ end
     end
 end
 
-
 function over_under_coordination!(
     inter::ReaxFF{ReaxFF2008, T},
     backend;
@@ -2929,7 +2884,6 @@ function over_under_coordination!(
     end
 end
 
-
 @inline function calculate_theta_angle(
     r_ij::SVector{3},
     r_kj::SVector{3},
@@ -2957,7 +2911,6 @@ end
 
     return theta, dtheta_dri, dtheta_drj, dtheta_drk
 end
-
 
 # identifies all valid angles with defined angle parameters and which satisfy bond order constraints
 # writes j, idx_i, idx_k, angle parameter index for each valid angle
@@ -3039,7 +2992,6 @@ end
     end
 
 end
-
 
 @kernel function valence_angles_kernel(
     valid_angles,
@@ -3289,7 +3241,6 @@ end
                         end
                         angle_engy = f7_ij_f7_jk_f8 * engy_prd1
 
-
                         Atomix.@atomic val_energies[j] += angle_engy
 
                         # Penalty energy
@@ -3416,7 +3367,6 @@ end
     end
     return nothing
 end
-
 
 function valence_angles!(
     inter::ReaxFF{ReaxFF2008, T},
@@ -3603,7 +3553,6 @@ function valence_angles!(
     end
 end
 
-
 @inline function calculate_omega_angle(
     r_i::SVector{3}, 
     r_j::SVector{3}, 
@@ -3643,7 +3592,6 @@ end
 
     return sin_ω, cos_ω, dω_dri, dω_drj, dω_drk, dω_drl
 end
-
 
 # identifies all valid torsions with defined torsion parameters and which satisfy bond order constraints
 # writes j, idx_k, idx_i, idx_l into valid_torsions for each valid i-j-k-l torsion
@@ -3726,7 +3674,6 @@ end
         end
     end
 end
-
 
 @kernel function torsions_kernel(
     valid_torsions,
@@ -3827,7 +3774,6 @@ end
                 inv_df11_sum = inv(df11_sum)
                 
                 df11_dΔjk = ((-p_tor3 * df11_sum) - (T(2.0) * inv_f11_exp1 + one(T)) * (-p_tor3 + p_tor4 * exp_quot)) * inv_df11_sum * inv_df11_sum
-
 
                 f12_exp2 = exp(-p_cot2 * (BO_jk - T(1.5))^2)
 
@@ -3987,7 +3933,6 @@ end
                                         Atomix.@atomic S_dE_dBO[idx_l, k] += dE_tot_sum3
                                         Atomix.@atomic S_dE_dBO[idx_k_l, l] += dE_tot_sum3
 
-
                                         cos_ijk_sin_jkl = cos_Θ_ijk * sin_Θ_jkl
                                         sin_ijk_cos_jkl = sin_Θ_ijk * cos_Θ_jkl
 
@@ -4058,7 +4003,6 @@ end
     end
     return nothing
 end
-
 
 function torsions!(
     inter::ReaxFF{ReaxFF2008, T},
@@ -4208,7 +4152,6 @@ function torsions!(
     end
 end
 
-
 @kernel_and_item function corrections_kernel(
     atid,
     genp,
@@ -4326,7 +4269,6 @@ end
     end
 end
 
-
 function corrections!(
     inter::ReaxFF{ReaxFF2008, T},
     backend;
@@ -4399,7 +4341,6 @@ function corrections!(
         scalar_setindex!(inter.state.energy_components, scalar_getindex(inter.state.energy_components, 3) + E_c2, 3)
     end
 end
-
 
 # identifies all valid hydrogen bonds and which satisfy bond order constraints
 # writes j, k, idx_i into valid_hbonds for each valid i-j --- k hydrogen bond
@@ -4493,7 +4434,6 @@ end
         end
     end
 end
-
 
 # one thread per interaction
 @kernel function hbond_kernel(
@@ -4656,7 +4596,6 @@ end
     return nothing
 end
 
-
 function hydrogen_bonds!(
     inter::ReaxFF{ReaxFF2008, T},
     sys::System,
@@ -4797,7 +4736,6 @@ function hydrogen_bonds!(
     end
 end
 
-
 @kernel_and_item function non_bonded_kernel(
     far_nbrs_list,
     coords,
@@ -4918,14 +4856,12 @@ end
     end
 end
 
-
 function update_reaxff_charges!(
     inter::ReaxFF{ReaxFF2008, T},
     sys
 ) where T
     inter.state.charges_sys_precision .= T.(charge.(sys.atoms))
 end
-
 
 function non_bonded!(
     inter::ReaxFF{ReaxFF2008, T},
@@ -4990,7 +4926,6 @@ function non_bonded!(
         scalar_setindex!(inter.state.energy_components, E_coulomb, 11)
     end
 end
-
 
 # ReaxFF concrete subtype of AbstractEEMCoupling
 struct ReaxFFTaperedCoulomb{T, TP, OD, QT} <: AbstractEEMCoupling
@@ -5126,7 +5061,6 @@ function ElectronegativityEqualizationMethod(
     )
 end
 
-
 function print_energy_components(
     inter::ReaxFF{ReaxFF2008}
 )
@@ -5150,7 +5084,6 @@ function print_energy_components(
     println("Total:             $(sum(ec))")
     println("-----------------------------------------")
 end
-
 
 # sum energy arrays into their corresponding energy component slots
 @kernel unsafe_indices=true function reaxff_energy_reduction!(
@@ -5185,7 +5118,6 @@ end
     end
 end
 
-
 function accumulate_reaxff_energy!(inter, energies, slots, backend)
     n = length(first(energies))
 
@@ -5201,7 +5133,6 @@ function accumulate_reaxff_energy!(inter, energies, slots, backend)
 
     return nothing
 end
-
 
 @kernel function reduce_group_forces_kernel(
     forces,
@@ -5220,7 +5151,6 @@ end
         forces[n, i] += force
     end
 end
-
 
 function compute_reaxff_energy_forces!(
     inter::ReaxFF{ReaxFF2008, T},
@@ -5262,9 +5192,7 @@ function compute_reaxff_energy_forces!(
     return inter.state.energy
 end
 
-
 get_float_type(::ReaxFF{V, T}) where {V<:AbstractReaxFFVersion, T} = T
-
 
 @kernel function force_convert_tally!(
     fs, 
@@ -5281,7 +5209,6 @@ get_float_type(::ReaxFF{V, T}) where {V<:AbstractReaxFFVersion, T} = T
         fs[ti] += SVector{3}(fx, fy, fz)
     end
 end
-
 
 AtomsCalculators.@generate_interface function AtomsCalculators.potential_energy(sys, inter::ReaxFF; neighbors, n_threads::Integer=Threads.nthreads(), kwargs...)
     if isnothing(inter.state) || length(sys.atoms) != inter.state.n_atoms
@@ -5302,7 +5229,6 @@ AtomsCalculators.@generate_interface function AtomsCalculators.potential_energy(
     end
 end
 
-
 function refresh_reaxff_shielding(pair, atom_i, atom_j, p_vdW1)
     gamma_w = sqrt(atom_i.gamma_w * atom_j.gamma_w)
     gamma_prod = atom_i.gamma * atom_j.gamma
@@ -5313,7 +5239,6 @@ function refresh_reaxff_shielding(pair, atom_i, atom_j, p_vdW1)
         inv(gamma_w)^p_vdW1, inv(gamma_prod * sqrt(gamma_prod)), pair.is_defined,
     )
 end
-
 
 #=
     Molly.enzyme_forces_and_energy(sys, inter::ReaxFF, eem::ElectronegativityEqualizationMethod; neighbors)
@@ -5372,7 +5297,6 @@ function enzyme_forces_and_energy(sys, inter::ReaxFF, eem::ElectronegativityEqua
     forces = inter.state.forces .* get_float_type(inter)(-41.84)
     return forces, energy
 end
-
 
 AtomsCalculators.@generate_interface function AtomsCalculators.forces!(fs, sys, inter::ReaxFF; neighbors, n_threads::Integer=Threads.nthreads(), kwargs...)
     get(kwargs, :needs_vir, false) && error("ReaxFF virial calculation is not implemented")

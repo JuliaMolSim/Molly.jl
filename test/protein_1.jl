@@ -170,11 +170,19 @@ tyk2_dir = LazyArtifacts.ensure_artifact_installed("tyk2_data",
     mass_inds = [1, 2, 3, 4, 5, 6, 7, 15952, 15953, 15954]
     expected_hmr_masses = [11.034, 2.0, 2.0, 2.0, 10.026, 2.0, 2.0,
                            14.015324, 2.0, 2.0]u"g/mol"
+    # The hydrogens of rigid water keep their mass
+    expected_hmr_rigid_water_masses = [11.034, 2.0, 2.0, 2.0, 10.026, 2.0, 2.0,
+                                       15.99943, 1.007947, 1.007947]u"g/mol"
     @test masses(sys)[mass_inds] ≈ [14.01, 1.008, 1.008, 1.008, 12.01, 1.008, 1.008,
                                     15.99943, 1.007947, 1.007947]u"g/mol"
     @test masses(sys_hmr)[mass_inds] ≈ expected_hmr_masses
     @test masses(sys_hmr_hbonds)[mass_inds] ≈ expected_hmr_masses
-    @test masses(sys_hmr_rigid_water)[mass_inds] ≈ expected_hmr_masses
+    @test masses(sys_hmr_rigid_water)[mass_inds] ≈ expected_hmr_rigid_water_masses
+    water_inds = findall(ad -> ad.res_name in Molly.water_residue_names, sys.atoms_data)
+    non_water_inds = setdiff(eachindex(sys.atoms_data), water_inds)
+    @test length(water_inds) > 0
+    @test masses(sys_hmr_rigid_water)[water_inds] == masses(sys)[water_inds]
+    @test masses(sys_hmr_rigid_water)[non_water_inds] == masses(sys_hmr_hbonds)[non_water_inds]
     @test sum(masses(sys)) ≈ sum(masses(sys_hmr))
     @test sum(masses(sys)) ≈ sum(masses(sys_hmr_hbonds))
     @test sum(masses(sys)) ≈ sum(masses(sys_hmr_rigid_water))

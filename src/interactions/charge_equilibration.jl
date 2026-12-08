@@ -54,7 +54,6 @@ eem_coupling_cutoff(coupling) = nothing
     buffers::VQ     # holds reduction scalars
 end
 
-
 """
     ElectronegativityEqualizationMethod(coupling, type_ids, χ, η; charges=nothing, tolerance=1e-6, max_iterations=200)
 
@@ -124,7 +123,6 @@ function restore_trial_state!(sys, eem::ElectronegativityEqualizationMethod, sna
     write_charges!(sys, eem.state.q)
     return nothing
 end
-
 
 # Type_ids, χ, γ, charges should already be on device
 function ElectronegativityEqualizationMethod(
@@ -238,7 +236,6 @@ function ElectronegativityEqualizationMethod(
     )
 end
 
-
 @kernel function update_QEq_diagonal!(
     H_diag,
     H_diag_inv,
@@ -257,7 +254,6 @@ end
         mχ[ti] = -χ[atom_type]
     end
 end
-
 
 # count number of entries in each row
 # not cumulative sum yet
@@ -306,7 +302,6 @@ end
     end
 end
 
-
 # updates both symmetric off-diagonal CSR values for every neighbor pair
 # on the CPU `write_ptr` has a column per work-group, see `chunk_items`
 @kernel_and_item function update_csr_values!(
@@ -353,7 +348,6 @@ end
         end
     end
 end
-
 
 # 32 threads per matrix row, 8 rows per workgroup
 const CSR_THREADS_PER_ROW = 32
@@ -434,7 +428,6 @@ const CSR_ROWS_PER_GROUP = 8
     end
 end
 
-
 # calculates y = H * x using CSR representation
 # one thread owns one matrix row
 # works on CPU and GPU
@@ -462,7 +455,6 @@ end
         y[ti] = y_ti
     end
 end
-
 
 # dispatch on backend type: CPU only works using serial CSR matmul function
 function sparse_mat_mul_kernel(backend, n_atoms)
@@ -594,7 +586,6 @@ qeq_cpu_kernel(::typeof(charge_sums!)) = charge_sums_cpu!
     end
 end
 
-
 # calculate initial unprojected residual r_0 = -χ - Hq and calculate its sum into buffer slot 3
 @kernel unsafe_indices=true function initial_residual_sum!(
     r,
@@ -649,7 +640,6 @@ function initial_residual_sum_cpu!(r, mχ, Hq, buffers)
 end
 
 qeq_cpu_kernel(::typeof(initial_residual_sum!)) = initial_residual_sum_cpu!
-
 
 # projects the residual vector r to the zero-sum subspace using projection operator P = I - (1/N)I(I^T)
 # then preconditions this initial projected residual using a Jacobi preconditioner: M^(-1)*r
@@ -712,7 +702,6 @@ function project_precondition_reduce_cpu!(r, z, buffers, H_diag_inv)
 end
 
 qeq_cpu_kernel(::typeof(project_precondition_reduce!)) = project_precondition_reduce_cpu!
-
 
 # project initial preconditioned residual and set initial search direction to initial projected preconditioned residual
 # calculate the scalar product dot(r, z) and store into buffers slot 2
@@ -814,7 +803,6 @@ end
 
 qeq_cpu_kernel(::typeof(reduce_dot!)) = reduce_dot_cpu!
 
-
 # validate dHd, then update charges and residual if the curvature is valid
 # also reduce updated r sum into buffers slot 3
 @kernel unsafe_indices=true function update_charge_residual_reduce!(
@@ -893,7 +881,6 @@ end
 
 qeq_cpu_kernel(::typeof(update_charge_residual_reduce!)) = update_charge_residual_reduce_cpu!
 
-
 # project z to zero sum and reduce dot(r, z) into buffers slot 2
 @kernel unsafe_indices=true function shift_z_reduce_rz!(
     r,
@@ -959,7 +946,6 @@ end
 
 qeq_cpu_kernel(::typeof(shift_z_reduce_rz!)) = shift_z_reduce_rz_cpu!
 
-
 # calculate the next search direction using d = z + βd
 @kernel function update_direction!(
     d,
@@ -980,13 +966,10 @@ end
 
 qeq_cpu_kernel(::typeof(update_direction!)) = update_direction_cpu!
 
-
-
 # rounds atom count up to whole number of reduction workgroups
 function qeq_reduction_ndrange(n_atoms, group_size=QEQ_THREADS_PER_GROUP)
     return cld(n_atoms, group_size) * group_size
 end
-
 
 # returns scalar conversion factor (no units) from System length units to those required by the coupling in eem_hij() 
 # required length unit defined by eem_length_unit(coupling) function
@@ -999,7 +982,6 @@ function eem_length_conversion_factor(sys, coupling::AbstractEEMCoupling, ::Type
         return T(ustrip(uconvert(eem_length_unit(coupling), one(T) * u"nm")))
     end
 end
-
 
 # predicts next time step's charges using Lagrange interpolation
 # uses cubic prediction for tolerance >= 1e-7, otherwise quartic
@@ -1041,7 +1023,6 @@ end
     end
 end
 
-
 function shift_history!(
     q_prev_1,
     q_prev_2,
@@ -1056,7 +1037,6 @@ function shift_history!(
 
     return nothing
 end
-
 
 #=
 Turn the counts of the entries of each row in each work-group's column of `cursors` into
@@ -1105,7 +1085,6 @@ function create_csr_cursors_cpu!(rowptr, row_counts, cursors, n_tasks)
     return nothing
 end
 
-
 # `chunk` items of the neighbor list go to each of at most `n_slots` work-groups, which
 #   count the entries of each row in their own column of the cursors, see `chunk_items`
 function prepare_QEq_csr_cpu!(state, neighbors, n_slots, chunk)
@@ -1132,7 +1111,6 @@ function prepare_QEq_csr_cpu!(state, neighbors, n_slots, chunk)
 
     return nothing
 end
-
 
 function charge_equilibration!(
     eem::ElectronegativityEqualizationMethod{C, VI, VQ, QT},
@@ -1373,7 +1351,6 @@ function charge_equilibration!(
 
     iter = 0
 
-
     while iter < eem.max_iterations && rz > QEq_tolerance 
         fill!(eem.state.buffers, zero(QT))
 
@@ -1500,7 +1477,6 @@ function charge_equilibration!(
     return nothing
 end
 
-
 @inline function write_atom_charge(atom::Atom, q)
     return Atom(
         atom.index,
@@ -1519,7 +1495,6 @@ function write_charges!(sys, q)
     return nothing
 end
 
-
 # convert energy from eV to System energy units
 # float type is set as System float precision
 function eem_energy_conversion(energy_eV, sys, coupling::AbstractEEMCoupling)
@@ -1537,10 +1512,11 @@ function eem_energy_conversion(energy_eV, sys, coupling::AbstractEEMCoupling)
     return T(energy_sys)
 end
 
-
 # run charge equilibration using EEM, and return EEM self energy in System energy units and float precision
 # charges are written into sys.atoms 
-AtomsCalculators.@generate_interface function AtomsCalculators.potential_energy(sys, eem::ElectronegativityEqualizationMethod; neighbors, step_n::Integer=0, n_threads::Integer=Threads.nthreads(), kwargs...)
+AtomsCalculators.@generate_interface function AtomsCalculators.potential_energy(sys,
+                        eem::ElectronegativityEqualizationMethod; neighbors, step_n::Integer=0,
+                        n_threads::Integer=Threads.nthreads(), kwargs...)
     backend = get_backend(sys.coords)
     charge_equilibration!(eem, sys, neighbors, step_n, backend; n_threads=n_threads)
     write_charges!(sys, eem.state.q)
@@ -1559,7 +1535,9 @@ end
 
 # run charge equilibration using EEM, returns unchanged fs array
 # the EEM self energy does not contribute to the force if the parameters do not depend on geometry
-AtomsCalculators.@generate_interface function AtomsCalculators.forces!(fs, sys, eem::ElectronegativityEqualizationMethod; neighbors, step_n::Integer=0, n_threads::Integer=Threads.nthreads(), kwargs...)
+AtomsCalculators.@generate_interface function AtomsCalculators.forces!(fs, sys,
+                        eem::ElectronegativityEqualizationMethod; neighbors, step_n::Integer=0,
+                        n_threads::Integer=Threads.nthreads(), kwargs...)
     backend = get_backend(sys.coords)
     charge_equilibration!(eem, sys, neighbors, step_n, backend; n_threads=n_threads)
     write_charges!(sys, eem.state.q)
@@ -1567,5 +1545,4 @@ AtomsCalculators.@generate_interface function AtomsCalculators.forces!(fs, sys, 
     return fs
 end
 
-AtomsCalculators.zero_forces(sys::System, ::ElectronegativityEqualizationMethod) =
-                                                                        zero_forces(sys)
+AtomsCalculators.zero_forces(sys::System, ::ElectronegativityEqualizationMethod) = zero_forces(sys)

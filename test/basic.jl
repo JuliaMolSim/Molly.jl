@@ -892,6 +892,15 @@ end
     @test all(masses_hmr[o_inds] .≈ masses_ref[o_inds] .- 2 .* (3.0u"g/mol" .- masses_ref[h_inds[1]]))
     @test sum(masses_hmr) ≈ sum(masses_ref)
     @test potential_energy(sys_hmr) ≈ potential_energy(sys_ref)
+
+    # The hydrogens of rigid water keep their mass
+    for (constraints, rigid_water) in ((:none, true), (:hbonds, true), (:hangles, false))
+        sys_rigid = System(joinpath(data_dir, "tip4pew.pdb"), ff;
+                           nonbonded_method=SetupCoulombReactionField(), constraints=constraints,
+                           rigid_water=rigid_water, hydrogen_mass=3)
+        @test mass.(sys_rigid.atoms) == masses_ref
+        @test length(sys_rigid.constraints) > 0
+    end
 end
 
 @testset "Double exponential force field setup" begin

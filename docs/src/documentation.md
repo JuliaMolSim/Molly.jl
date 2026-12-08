@@ -429,7 +429,6 @@ The algorithm for the other constraints can be changed with for example `SetupSE
 Neither algorithm supports angle constraints that share atoms with other constraints, so `:hangles` currently fails for proteins and most small molecules.
 Note that `rigid_water` defaults to `false`, whereas OpenMM makes water rigid by default, so set `rigid_water=true` to reproduce OpenMM behavior.
 Hydrogen mass repartitioning can be used by setting for example `hydrogen_mass=2`, and is applied before constraints are generated.
-Unlike OpenMM, it is also applied to the hydrogens of rigid water.
 
 You can use an implicit solvent method by giving the `implicit_solvent` keyword argument.
 The options are instances of [`SetupImplicitSolventOBC`](@ref) and [`SetupImplicitSolventGBN2`](@ref), corresponding to the Onufriev-Bashford-Case GBSA model and the GB-Neck2 model.

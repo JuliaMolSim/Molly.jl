@@ -540,6 +540,8 @@ Each residue is matched to a residue template of the force field, and a
 - `hydrogen_mass=false`: if set to a number or unitful value (e.g. `2` or `2u"g/mol"`)
     then hydrogens are given the specified mass, which is transferred from the
     atom they are bonded to. This is applied before constraints are generated.
+    The hydrogens of rigid water, i.e. with `rigid_water=true` or `constraints=:hangles`,
+    keep their mass.
 - `center_coords::Bool=true`: whether to center the coordinates in the
     simulation box.
 - `neighbor_finder_type=nothing`: which type of neighbor finder to use. The default
@@ -1431,7 +1433,7 @@ function exchange_constraints(T, bonds_all, angles_all, bonds_ub_flags, atoms_da
 end
 
 function hydrogen_mass_repartition(atoms, atoms_data, bond_is, bond_js, virtual_sites,
-                                   hydrogen_mass, units, T)
+                                   hydrogen_mass, water_rigid, units, T)
     atoms_cpu = from_device(atoms)
     # Virtual sites have no element and zero mass, so is_heavy_atom does not count them as heavy,
     #   but they are not hydrogens and keep their zero mass
@@ -1451,8 +1453,11 @@ function hydrogen_mass_repartition(atoms, atoms_data, bond_is, bond_js, virtual_
         end
     end
 
+    # The hydrogens of rigid water keep their mass, since there is no bond vibration to
+    #   slow down and changing the mass would change the dynamics of the water model
     for i in eachindex(atoms_cpu)
-        if !(i in vs_inds) && !is_heavy_atom(atoms_cpu[i], atoms_data[i])
+        if !(i in vs_inds) && !is_heavy_atom(atoms_cpu[i], atoms_data[i]) &&
+                !(water_rigid && atoms_data[i].res_name in water_residue_names)
             mass_change = new_h_mass - modified_masses[i]
             modified_masses[i] = new_h_mass
 
@@ -1525,8 +1530,10 @@ function System(T, TH, AT, atoms, coords, boundary, velocities, atoms_data, virt
     end
 
     if hydrogen_mass != false # false, number or unitful mass
+        # constraints=:hangles also makes water rigid, see exchange_constraints
+        water_rigid = rigid_water || constraints_type == :hangles
         atoms = hydrogen_mass_repartition(atoms, atoms_data, bonds_all.is, bonds_all.js,
-                                          virtual_sites, hydrogen_mass, units, T)
+                                          virtual_sites, hydrogen_mass, water_rigid, units, T)
     end
 
     masses = mass.(from_device(atoms))
