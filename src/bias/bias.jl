@@ -323,7 +323,7 @@ end
 AtomsCalculators.@generate_interface function AtomsCalculators.forces!(
     fs, sys, bias::BiasPotential;
     needs_vir::Bool = false,
-    buffers = nothing, # Dummy to be able to have explicit kwarg. In reality a buffer will always be passed
+    buffers = nothing,
     unwrapped_coords = nothing,
     kwargs...
 )

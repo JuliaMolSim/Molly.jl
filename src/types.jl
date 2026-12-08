@@ -33,7 +33,9 @@ export
     evaluate_before_pairwise,
     concurrent_with_pairwise,
     from_device,
-    to_device
+    to_device,
+    data_dir,
+    force_field_dir
 
 # Base type for Molly interaction types
 abstract type AbstractInteraction end
@@ -48,7 +50,7 @@ abstract type SpecificInteractionList{N} <: AbstractInteraction end
 """
 Base type for pairwise interactions.
 
-An alias for NBodyInteraction{2}.
+An alias for `NBodyInteraction{2}`.
 Custom pairwise interactions should subtype this.
 """
 const PairwiseInteraction = NBodyInteraction{2}
@@ -2763,3 +2765,21 @@ function read_frame!(ens_sys::EnsembleSystem{<:System{D, AT, T}},
     sys.coords .= to_device(coords, AT) # Overwrite coordinates
     return sys
 end
+
+"""
+    data_dir()
+
+The path to the Molly data directory.
+"""
+data_dir() = normpath(@__DIR__, "..", "data")
+
+
+"""
+    force_field_dir()
+
+The path to the Molly force fields directory.
+
+Access provided force fields with commands like
+`joinpath(Molly.force_field_dir(), "tip3p.xml")`.
+"""
+force_field_dir() = joinpath(data_dir(), "force_fields")

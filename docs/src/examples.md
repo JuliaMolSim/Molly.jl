@@ -14,14 +14,13 @@ Here we reduce the temperature of a simulation in stages from 300 K to 0 K.
 using Molly
 using GLMakie
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 ff = MolecularForceField(
-    joinpath(data_dir, "force_fields", "ff99SBildn.xml"),
-    joinpath(data_dir, "force_fields", "tip3p.xml"),
+    joinpath(Molly.force_field_dir(), "ff99SBildn.xml"),
+    joinpath(Molly.force_field_dir(), "tip3p.xml"),
 )
 
 sys = System(
-    joinpath(data_dir, "6mrr_equil.pdb"),
+    joinpath(Molly.data_dir(), "6mrr_equil.pdb"),
     ff;
     nonbonded_method=SetupCoulombReactionField(),
     loggers=(temp=TemperatureLogger(100),),
@@ -275,10 +274,9 @@ T = Float32
 AT = CuArray
 protein_inds = 1:1170
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 ff = MolecularForceField(
-    joinpath(data_dir, "force_fields", "ff99SBildn.xml"),
-    joinpath(data_dir, "force_fields", "tip3p.xml"),
+    joinpath(Molly.force_field_dir(), "ff99SBildn.xml"),
+    joinpath(Molly.force_field_dir(), "tip3p.xml"),
 )
 
 function rg_wrapper(sys, args...; kwargs...)
@@ -293,7 +291,7 @@ function GyrationLogger(n_steps)
 end
 
 sys = System(
-    joinpath(data_dir, "6mrr_equil.pdb"),
+    joinpath(Molly.data_dir(), "6mrr_equil.pdb"),
     ff;
     nonbonded_method=SetupPME(),
     loggers=(gyration=GyrationLogger(50),),
@@ -580,8 +578,7 @@ Downloads.download(
     "dipeptide_nowater.pdb",
 )
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
-ff = MolecularForceField(joinpath(data_dir, "force_fields", "ff99SBildn.xml"))
+ff = MolecularForceField(joinpath(Molly.force_field_dir(), "ff99SBildn.xml"))
 sys = System("dipeptide_nowater.pdb", ff)
 
 mc = pyimport("mace.calculators")

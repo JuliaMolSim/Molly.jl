@@ -2,8 +2,6 @@ export
     LINCS,
     SetupLINCS
 
-# Internal types for LINCS algorithm
-
 struct LincsCouplingMatrix{R, N, C}
     range::R       # length K+1, row pointers (CSR format)
     neighbors::N   # coupled constraint indices
@@ -1941,7 +1939,6 @@ function move_constraints_to_device(lincs::LINCS, ::Type{AT}) where {AT <: Abstr
                  lincs.iter_vel_correction, lincs.gpu_block_size, delta_buf, ca_gpu)
 end
 
-# Conversion to another float type, units or device, see `System(sys; ...)`
 function convert_component(c::SystemConversion, lincs::LINCS)
     # The distance constraints from the angle constraints are added at the end
     n_angle = (isnothing(lincs.angle_constraints) ? 0 : length(lincs.angle_constraints))

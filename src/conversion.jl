@@ -1,6 +1,4 @@
-# Conversion of a System to another float type, to unitless values or to another device,
-#   done by `System(sys; float_type, units, array_type)`. Methods for unit handling are in
-#   units.jl and methods for specific types are in the files defining them.
+# Conversion of a System to another float type, to unitless values or to another device
 
 #=
     SystemConversion

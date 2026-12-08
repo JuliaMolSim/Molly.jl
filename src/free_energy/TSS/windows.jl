@@ -54,10 +54,7 @@ end
 
 Base.show(io::IO, ::MIME"text/plain", window::TSSWindow) = show(io, window)
 
-# TSSGraph
-#
 # A window graph for TSS expanded-ensemble states.
-#
 # The graph stores the global state count, overlapping local windows, state to
 # window membership, neighbor relationships between rungs, and the geometric
 # metadata used by adaptive TSS estimators.

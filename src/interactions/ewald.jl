@@ -2429,7 +2429,6 @@ function ewald_pe_forces!(Fs, vir, inter::PME_λ{T}, atoms, coords, boundary, fo
     return nothing
 end
 
-# Conversion to another float type, units or device, see `System(sys; ...)`
 # The number of threads a PME on CPU was set up for, which sets the size of its buffers
 pme_n_threads(pme) = (pme.recip_conv_buffer isa Vector ? length(pme.recip_conv_buffer) :
                       Threads.nthreads())

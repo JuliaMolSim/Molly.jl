@@ -1,6 +1,4 @@
-# Launch parameters of the tiled pairwise kernels of GPUNeighborFinder, see gpu_tiles.jl:
-#   the overrides kept in a system and the autotuner, which run on any backend that
-#   supports the kernels
+# Launch parameters of the tiled pairwise kernels of GPUNeighborFinder, see gpu_tiles.jl
 
 export optimize_tile_launch_config!
 

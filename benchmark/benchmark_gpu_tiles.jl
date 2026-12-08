@@ -1,6 +1,7 @@
 # Benchmark of the tiled pairwise kernels of GPUNeighborFinder on a GPU backend chosen with
 #   MOLLY_BENCH_GPU, CUDA (the default), AMDGPU, oneAPI or Metal, and the device with
 #   MOLLY_BENCH_DEVICE, starting from 1.
+
 const gpu_package = get(ENV, "MOLLY_BENCH_GPU", "CUDA")
 if gpu_package == "CUDA"
     using CUDA
@@ -17,6 +18,7 @@ elseif gpu_package == "Metal"
 else
     error("MOLLY_BENCH_GPU must be CUDA, AMDGPU, oneAPI or Metal, got $gpu_package")
 end
+
 using BenchmarkTools
 using StaticArrays
 using Unitful

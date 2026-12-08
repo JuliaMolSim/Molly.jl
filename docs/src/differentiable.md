@@ -37,11 +37,10 @@ For example, to get the gradient of the potential energy with respect to each pa
 ```julia
 using Molly, Enzyme
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
-ff = MolecularForceField(joinpath(data_dir, "force_fields", "ff99SBildn.xml"); units=false)
+ff = MolecularForceField(joinpath(Molly.force_field_dir(), "ff99SBildn.xml"); units=false)
 
 sys = System(
-    joinpath(data_dir, "6mrr_nowater.pdb"),
+    joinpath(Molly.data_dir(), "6mrr_nowater.pdb"),
     ff;
     units=false,
     grad_safe=true, # Take Enzyme-safe code paths

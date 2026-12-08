@@ -134,8 +134,8 @@ const init_code_block = quote
         array_list_metal = array_list
     end
 
-    const data_dir = normpath(@__DIR__, "..", "data")
-    const ff_dir     = joinpath(data_dir, "force_fields")
+    const data_dir = Molly.data_dir()
+    const ff_dir = Molly.force_field_dir()
     const openmm_dir = joinpath(data_dir, "openmm_6mrr")
 end
 

@@ -230,16 +230,13 @@ We can now load the initial configuration into a [`System`](@ref):
 ```julia
 # pulling.jl
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
-ff_dir = joinpath(data_dir, "force_fields")
-
 ff = MolecularForceField(
-    joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...;
+    joinpath.(Molly.force_field_dir(), ["ff99SBildn.xml", "tip3p.xml"])...;
     units=true,
 )
 
 sys_0 = System(
-    joinpath(data_dir, "..", "exercises", "dipeptide_equil.pdb"),
+    joinpath(Molly.data_dir(), "..", "exercises", "dipeptide_equil.pdb"),
     ff;
     array_type=AT,
     float_type=FT,
@@ -351,11 +348,8 @@ K_bias = FT(250)u"kJ * mol^-1" # Energy constant for restraint potential
 T0     = FT(310)u"K"           # Simulation temperature
 P0     = FT(1)u"bar"           # Simulation pressure
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
-ff_dir = joinpath(data_dir, "force_fields")
-
 ff = MolecularForceField(
-    joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...;
+    joinpath.(Molly.force_field_dir(), ["ff99SBildn.xml", "tip3p.xml"])...;
     units=true,
 )
 
@@ -443,18 +437,15 @@ K_bias = FT(250)u"kJ * mol^-1" # Force used in the restraint
 temp = FT(310)u"K"
 pres = FT(1)u"bar"
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
-ff_dir = joinpath(data_dir, "force_fields")
-
 trajs_dir = "./" # Or wherever you have saved the umbrella simulations
 
 ff = MolecularForceField(
-    joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...;
+    joinpath.(Molly.force_field_dir(), ["ff99SBildn.xml", "tip3p.xml"])...;
     units=true,
 )
 
 sys_nobias = System(
-    joinpath(data_dir, "..", "exercises", "dipeptide_equil.pdb"),
+    joinpath(Molly.data_dir(), "..", "exercises", "dipeptide_equil.pdb"),
     ff;
     array_type=AT,
     float_type=FT,
@@ -867,16 +858,17 @@ using Molly
 # --- Variables ---
 FT = Float64
 AT = Array
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
-ff_dir   = joinpath(data_dir, "force_fields")
 
 # --- Force Field Setup ---
-ff = MolecularForceField(joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])...; 
-                            units=true, float_type=FT)
+ff = MolecularForceField(
+    joinpath.(Molly.force_field_dir(), ["amber14/tip3p.xml", "testing/benzene.xml"])...; 
+    units=true,
+    float_type=FT,
+)
 
 # --- Load Systems ---
 sysb_solv = System(
-        joinpath(data_dir, "benzene_solv.pdb"),
+        joinpath(Molly.data_dir(), "benzene_solv.pdb"),
         ff;
         array_type=AT,
         float_type=FT,
@@ -889,7 +881,7 @@ sysb_solv = System(
     )
 
 sysb_vac = System(
-        joinpath(data_dir, "benzene_vac.pdb"),
+        joinpath(Molly.data_dir(), "benzene_vac.pdb"),
         ff;
         array_type=AT,
         float_type=FT,
@@ -946,23 +938,25 @@ using Molly
 # --- Variables ---
 FT = Float64
 AT = Array
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
-ff_dir     = joinpath(data_dir, "force_fields")
 
 # --- Force Field Setup ---
-ff_A = MolecularForceField(joinpath.(ff_dir, ["amber14/protein.ff14SB.xml",
-                                              "amber14/tip3p.xml",
-                                              "testing/ejm31.xml"])...,
-                                        ; units=true, float_type=FT)
+ff_A = MolecularForceField(
+    joinpath.(Molly.force_field_dir(), ["amber14/protein.ff14SB.xml", "amber14/tip3p.xml",
+                                        "testing/ejm31.xml"])...;
+    units=true,
+    float_type=FT,
+)
 
-ff_B = MolecularForceField(joinpath.(ff_dir, ["amber14/protein.ff14SB.xml",
-                                              "amber14/tip3p.xml",
-                                              "testing/ejm50.xml"])...,
-                                        ; units=true, float_type=FT)
+ff_B = MolecularForceField(
+    joinpath.(Molly.force_field_dir(), ["amber14/protein.ff14SB.xml", "amber14/tip3p.xml",
+                                        "testing/ejm50.xml"])...;
+    units=true,
+    float_type=FT,
+)
 
 # --- Load Systems ---
 sysA = System(
-        joinpath(data_dir, "tyk2_ejm31.pdb"),
+        joinpath(Molly.data_dir(), "tyk2_ejm31.pdb"),
         ff_A;
         nonbonded_method=SetupPME(approximate_erfc=false),
         center_coords=false,
@@ -970,7 +964,7 @@ sysA = System(
     )
 
 sysB = System(
-        joinpath(data_dir, "tyk2_ejm50.pdb"),
+        joinpath(Molly.data_dir(), "tyk2_ejm50.pdb"),
         ff_B;
         nonbonded_method=SetupPME(approximate_erfc=false),
         center_coords=false,
@@ -1411,14 +1405,14 @@ The two legs are run independently. The free energy profile is stored in `awh_st
 solute_idx = 1:12
 
 awh_state_solv, awh_sim_solv = setup_alchemical_awh(
-    joinpath(data_dir, "benzene_solv.pdb"),
+    joinpath(Molly.data_dir(), "benzene_solv.pdb"),
     solute_idx;
     is_vacuum = false,
     rng = MersenneTwister(RNG_SEED),
 )
 
 awh_state_vac, awh_sim_vac = setup_alchemical_awh(
-    joinpath(data_dir, "benzene_vac.pdb"),
+    joinpath(Molly.data_dir(), "benzene_vac.pdb"),
     solute_idx;
     is_vacuum = true,
     rng = MersenneTwister(RNG_SEED + 1),
@@ -2015,14 +2009,14 @@ The two legs are constructed and run independently. `replica_parallel = :auto` l
 solute_idx = 1:12
 
 tss_state_solv, tss_sim_solv = setup_alchemical_tss(
-    joinpath(data_dir, "benzene_solv.pdb"),
+    joinpath(Molly.data_dir(), "benzene_solv.pdb"),
     solute_idx;
     is_vacuum = false,
     rng = MersenneTwister(RNG_SEED),
 )
 
 tss_state_vac, tss_sim_vac = setup_alchemical_tss(
-    joinpath(data_dir, "benzene_vac.pdb"),
+    joinpath(Molly.data_dir(), "benzene_vac.pdb"),
     solute_idx;
     is_vacuum = true,
     rng = MersenneTwister(RNG_SEED + 1),
@@ -2464,7 +2458,7 @@ The two legs are constructed and run independently, each with one call to [`simu
 solute_idx = 1:12
 
 repsys_solv, thermo_solv, base_solv = setup_alchemical_hremd(
-    joinpath(data_dir, "benzene_solv.pdb"),
+    joinpath(Molly.data_dir(), "benzene_solv.pdb"),
     solute_idx,
     "hremd_solvation_solvated";
     is_vacuum = false,
@@ -2472,7 +2466,7 @@ repsys_solv, thermo_solv, base_solv = setup_alchemical_hremd(
 )
 
 repsys_vac, thermo_vac, base_vac = setup_alchemical_hremd(
-    joinpath(data_dir, "benzene_vac.pdb"),
+    joinpath(Molly.data_dir(), "benzene_vac.pdb"),
     solute_idx,
     "hremd_solvation_vacuum";
     is_vacuum = true,

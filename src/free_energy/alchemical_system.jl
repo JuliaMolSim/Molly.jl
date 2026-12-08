@@ -5,7 +5,7 @@ export
 @public set_lambda!
 
 ### Checks for hybrid system ###
-# same atoms in environment in both A and B
+# Same atoms in environment in both A and B
 function check_env_alignment(sysA, sysB, env_A, env_B)
     for (iA, iB) in zip(env_A, env_B)
         dA, dB = sysA.atoms_data[iA], sysB.atoms_data[iB]
@@ -212,6 +212,7 @@ lambda_single(interA::Nothing, interB::LennardJones14, scheduler, lj_sc, lj_para
     
 lambda_single_A(inter, scheduler, lj_sc, deleted, lj_params=(;)) =
     lambda_single(inter, nothing, scheduler, lj_sc, lj_params)
+
 function lambda_single_A(inter::LennardJones14, scheduler, lj_sc, deleted, lj_params=(;))
     lj14 = lambda_single(inter, nothing, scheduler, lj_sc, lj_params)
     return deleted ? update_lambda_function(lj14, LennardJones14(inter.σ14_mixed, zero(inter.ϵ14_mixed),
@@ -556,7 +557,7 @@ function RelativeFESystem(sysA::System, sysB::System, global_λ, mapping, core_m
     check_softcores(lj_softcore, coulomb_softcore, lj_softcore_params, coulomb_softcore_params)
     check_scheduler(scheduler, sysA)
     lj_sc = softcore_dic[lj_softcore]
-    # To-do: Currently not implemented a 1-4 intramolecular LJ interaction for single topology that
+    # Currently not implemented: a 1-4 intramolecular LJ interaction for single topology that
     #   is not decoupled
     if !scheduler.dual && scheduler.intraLJ
         throw(ArgumentError("intraLJ=true requires dual topology, " *

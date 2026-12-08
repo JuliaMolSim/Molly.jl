@@ -294,10 +294,10 @@ function pmf(acc::OnlinePMFAccumulator{N, T}; zero::Symbol = :min, kBT = nothing
         F[finite_mask] .-= offset
     end
 
-    centers = N == 1 ? acc.centers[1] : acc.centers
-    widths = N == 1 ? acc.widths[1] : acc.widths
-    edges = N == 1 ? acc.edges[1] : acc.edges
-    F_energy = isnothing(kBT) ? nothing : F .* kBT
+    centers = (N == 1 ? acc.centers[1] : acc.centers)
+    widths = (N == 1 ? acc.widths[1] : acc.widths)
+    edges = (N == 1 ? acc.edges[1] : acc.edges)
+    F_energy = (isnothing(kBT) ? nothing : F .* kBT)
 
     return PMF(centers, widths, edges, F, F_energy, nothing, nothing, probability, nothing)
 end

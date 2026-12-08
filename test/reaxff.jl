@@ -1,6 +1,4 @@
 @testset "ReaxFF Tests" begin
-    data_dir = normpath(@__DIR__, "..", "data")
-
     for array_type in array_list
         device = array_type === Array ? "CPU" : "GPU"
 
@@ -379,7 +377,7 @@
         end
 
         @testset "Setup checks $device" begin
-            ff_file = jjoinpath(ff_dir, "ReaxFF", "Chenoweth_2008_CHO.ff")
+            ff_file = joinpath(ff_dir, "ReaxFF", "Chenoweth_2008_CHO.ff")
             ethane_file = joinpath(data_dir, "ReaxFF", "ethane.pdb")
             new_reaxff() = ReaxFF(force_field_file=ff_file, array_type=array_type)
             setup(reaxff=new_reaxff(); boundary=CubicBoundary(3.5u"nm"), kwargs...) =
@@ -523,7 +521,6 @@ end
 @testset "ReaxFF QEq failure" begin
     # A charge equilibration that does not converge throws, and leaves the charges as they
     #   were before it, also on the GPU where they are restored by device work
-    data_dir = normpath(@__DIR__, "..", "data")
     for array_type in array_list
         reaxff = ReaxFF(
             force_field_file=joinpath(ff_dir, "ReaxFF", "Monti_2013_CHONSMgPNaCuCl.ff"),

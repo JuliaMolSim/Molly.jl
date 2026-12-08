@@ -31,7 +31,7 @@ using KernelAbstractions
 import KernelInterface as KI
 using NearestNeighbors
 import PeriodicTable
-using PhiloxRNG: randn_f64, randn_f32, philox4x32_10
+using PhiloxRNG
 using ProgressMeter
 using SimpleCrystals
 using SpecialFunctions

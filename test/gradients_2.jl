@@ -1520,7 +1520,7 @@ end
 
     # The alchemical atoms keep their λ and role, so their charges are still scaled by λ
     @testset "Alchemical $nb_name" for (nb_name, nonbonded_method) in nonbonded_methods
-        ff_files = joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])
+        ff_files = joinpath.(ff_dir, ["amber14/tip3p.xml", "testing/benzene.xml"])
         ff_files_mod = [ff_file_with_charges(ff_files[1], ("tip3p-O" => -0.9,)),
                         ff_file_with_charges(ff_files[2], ("BZNC1" => -0.2,))]
         benzene_sys(files) = System(joinpath(data_dir, "benzene_solv.pdb"),
@@ -1673,12 +1673,12 @@ end
     garnet_templates = joinpath(ff_dir, "testing", "ethanol_garnet_residues.xml")
     sys_dexp = build(["testing/ethanol_garnet.xml"], "ethanol_solv.pdb";
                      custom_residue_templates=garnet_templates)
-    sys_lj = build(["tip3p.xml", "testing/benzene.xml"], "benzene_solv.pdb")
+    sys_lj = build(["amber14/tip3p.xml", "testing/benzene.xml"], "benzene_solv.pdb")
     # A PME comes before the correction in the general interactions
     sys_dexp_pme = build(["testing/ethanol_garnet.xml"], "ethanol_solv.pdb";
                          custom_residue_templates=garnet_templates,
                          nonbonded_method=SetupPME())
-    sys_lj_pme = build(["tip3p.xml", "testing/benzene.xml"], "benzene_solv.pdb";
+    sys_lj_pme = build(["amber14/tip3p.xml", "testing/benzene.xml"], "benzene_solv.pdb";
                        nonbonded_method=SetupPME())
     cases = (
         ("DEXP", sys_dexp, ("inter_DEXP_alpha", "inter_DEXP_beta", "atom_C1_σ", "atom_O1_ϵ"),

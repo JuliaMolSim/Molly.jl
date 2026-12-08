@@ -7,14 +7,12 @@ using DelimitedFiles
 
 const n_steps = 1_000
 const n_threads = Threads.nthreads()
-const data_dir = normpath(dirname(pathof(Molly)), "..", "data")
-const ff_dir = joinpath(data_dir, "force_fields")
-const openmm_dir = joinpath(data_dir, "openmm_6mrr")
+const openmm_dir = joinpath(Molly.data_dir(), "openmm_6mrr")
 
 function setup_system(::Type{AT}, f32::Bool, units::Bool) where AT
     T = (f32 ? Float32 : Float64)
     ff = MolecularForceField(
-        joinpath.(ff_dir, "amber14", ["protein.ff14SB.xml", "tip3p.xml"])...;
+        joinpath.(Molly.force_field_dir(), "amber14", ["protein.ff14SB.xml", "tip3p.xml"])...;
         units=units,
     )
 
@@ -23,7 +21,7 @@ function setup_system(::Type{AT}, f32::Bool, units::Bool) where AT
     dist_cutoff = T(1.0)
 
     sys = System(
-        joinpath(data_dir, "6mrr_equil.pdb"),
+        joinpath(Molly.data_dir(), "6mrr_equil.pdb"),
         ff;
         velocities=AT(velocities),
         units=units,

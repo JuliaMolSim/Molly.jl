@@ -64,7 +64,7 @@ end
     ff_protein = MolecularForceField(joinpath.(ff_dir, ["charmm36.xml", "charmm36_water.xml"])...;
                                      strictness=:nowarn)
     ff_implicit = MolecularForceField(joinpath(ff_dir, "ff99SBildn.xml"))
-    ff_benzene = MolecularForceField(joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])...)
+    ff_benzene = MolecularForceField(joinpath.(ff_dir, ["amber14/tip3p.xml", "testing/benzene.xml"])...)
 
     implicit_builder(solvent) = (FT, AT) -> System(
         joinpath(data_dir, "6mrr_nowater.pdb"),

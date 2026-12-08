@@ -701,6 +701,9 @@ end
 end
 
 @testset "Structure file formats" begin
+    @test isfile(joinpath(Molly.data_dir(), "6mrr_equil.pdb"))
+    @test isfile(joinpath(Molly.force_field_dir(), "tip3p.xml"))
+
     ff = MolecularForceField(
         joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml", "gaff.xml", "testing/imatinib.xml",
                            "testing/imatinib_frcmod.xml"])...;

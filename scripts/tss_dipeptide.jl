@@ -34,15 +34,13 @@ barostat = CRescaleBarostat(PRES, TAU_P; n_steps = N_PRES)
 
 ##
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
-ff_dir   = joinpath(data_dir, "force_fields")
 ff = MolecularForceField(
-    joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...;
+    joinpath.(Molly.force_field_dir(), ["ff99SBildn.xml", "tip3p.xml"])...;
     units=true,
 )
 
 sys = System(
-    joinpath(data_dir, "..", "exercises", "dipeptide_equil.pdb"),
+    joinpath(Molly.data_dir(), "..", "exercises", "dipeptide_equil.pdb"),
     ff;
     array_type=AT,
     float_type=FT,

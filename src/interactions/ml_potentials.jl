@@ -1,8 +1,5 @@
-# Machine-learning interatomic potentials (core definitions).
-#
-# The ANIPotential struct, the scalar AEV helpers (cosine_cutoff, celu01) and the public
-# function stubs live here in core Molly. The implementations that need Lux/HDF5/
-# KernelAbstractions are in ext/MollyLuxExt.jl (loaded when Lux and HDF5 are available).
+# Machine learning interatomic potential core definitions
+# See ext/MollyLuxExt.jl for ANI code that needs Lux/HDF5
 
 export ANIPotential
 
@@ -23,7 +20,6 @@ const HARTREE_TO_EV = ustrip(u"eV", 1u"Eh_au")
 end
 
 # CELU activation with α=0.1, the nonlinearity between each element network's Dense layers.
-# Defined in core Molly so AD backends can register rules without depending on MollyLuxExt.
 celu01(x::T) where T = x >= zero(T) ? x : T(0.1) * (exp(x / T(0.1)) - one(T))
 
 """
@@ -104,8 +100,7 @@ Requires `Lux` and `HDF5`.
 """
 function compute_aevs end
 
-# GPU-portable AEV computation (implementation in ext/MollyLuxExt.jl). KernelAbstractions is a
-# strong Molly dependency, so only Lux and HDF5 gate the extension.
+# GPU-portable AEV computation (implementation in ext/MollyLuxExt.jl).
 function compute_aevs_ka(args...; kwargs...)
     error("compute_aevs_ka requires Lux and HDF5 to be loaded: `using Lux, HDF5`")
 end
@@ -120,7 +115,6 @@ function compute_ani_forces_ka(args...; kwargs...)
     error("compute_ani_forces_ka requires Lux and HDF5 to be loaded: `using Lux, HDF5`")
 end
 
-# Conversion to another float type, units or device, see `System(sys; ...)`
 function convert_component(::SystemConversion, ::ANIPotential)
     throw(ArgumentError("ANIPotential can not be converted to another float type, unit " *
                         "setting or device, it should be given to the new system with the " *

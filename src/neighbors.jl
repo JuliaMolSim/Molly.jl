@@ -3253,7 +3253,6 @@ function Base.show(io::IO, neighbor_finder::Union{GPUNeighborFinder, DistanceNei
     print(  io, "  dist_cutoff = ", neighbor_finder.dist_cutoff)
 end
 
-# Conversion to another float type, units or device, see `System(sys; ...)`
 # Neighbor finders are rebuilt from their eligible and special matrices, which are passed on
 #   as they are stored, sparse or dense. On the same device the type of neighbor finder is
 #   kept if it can be used by the new system. Otherwise the neighbor finder that system setup

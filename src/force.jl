@@ -576,7 +576,7 @@ tiled kernels of [`GPUNeighborFinder`](@ref), so they are empty for other neighb
 finders.
 =#
 mutable struct BuffersGPU{F, P, V, VN, VS, KT, PT, C, M, IT, ITT, ITD, NIT, OIT, CR, VR,
-                          AR, fs_re}
+                          AR, FMR}
     fs_mat::F
     pe_vec_nounits::P
     virial::V
@@ -616,7 +616,7 @@ mutable struct BuffersGPU{F, P, V, VN, VS, KT, PT, C, M, IT, ITT, ITD, NIT, OIT,
     coords_reordered::CR
     velocities_reordered::VR
     atoms_reordered::AR
-    fs_mat_reordered::fs_re
+    fs_mat_reordered::FMR
     grad_scratch::Base.RefValue{Any}
     step_n_preprocessed::Int
     sparse_pair_generation::UInt64

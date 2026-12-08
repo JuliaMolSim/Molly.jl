@@ -352,9 +352,12 @@ function fill_csr!(off, cur, idx, neighbors, n_atoms::Int, npairs::Int)
     end
     @inbounds for ni in 1:npairs
         i, j, _ = neighbors[ni]
-        ii = Int(i); jj = Int(j)
-        cur[ii] += one(Int32); idx[cur[ii]] = Int32(jj)
-        cur[jj] += one(Int32); idx[cur[jj]] = Int32(ii)
+        ii = Int(i)
+        jj = Int(j)
+        cur[ii] += one(Int32)
+        idx[cur[ii]] = Int32(jj)
+        cur[jj] += one(Int32)
+        idx[cur[jj]] = Int32(ii)
     end
     return nothing
 end
@@ -519,10 +522,11 @@ function Molly.ANIPotential(path::AbstractString; ensemble_idx=nothing)
         st_list = NamedTuple[]
         for idx in ens_indices
             ens_grp = h5[string(idx)]
-            ps_v = []; st_v = []
+            ps_v, st_v = [], []
             for elem in species_list
                 _, ps, st = build_element_model(ens_grp[elem])
-                push!(ps_v, ps); push!(st_v, st)
+                push!(ps_v, ps)
+                push!(st_v, st)
             end
             push!(ps_list, NamedTuple{syms}(Tuple(ps_v)))
             push!(st_list, NamedTuple{syms}(Tuple(st_v)))
@@ -1057,7 +1061,9 @@ end
                     coeff += adj[i, base + (ki-1)*n_shf_R + kj] * dg_dr
                 end
             end
-            f1 = coeff * u[1]; f2 = coeff * u[2]; f3 = coeff * u[3]
+            f1 = coeff * u[1]
+            f2 = coeff * u[2]
+            f3 = coeff * u[3]
             KernelAbstractions.@atomic dcoords[1, j] += f1
             KernelAbstractions.@atomic dcoords[2, j] += f2
             KernelAbstractions.@atomic dcoords[3, j] += f3
@@ -1129,13 +1135,13 @@ end
                 base  = split + (pair_idx-1) * n_eta_A * n_shf_r * n_th
 
                 # Reduce over (η_A, r_s_A, θ_s) into scalar sensitivities to r_avg / fc_jk / θ.
-                SB = zero(T); SB_ravg = zero(T); SB_th = zero(T)
+                SB, SB_ravg, SB_th = zero(T), zero(T), zero(T)
                 for p in 1:n_eta_A
                     for q in 1:n_shf_r
                         d    = r_avg - r_s_A[q]
                         E_pq = exp(-η_A[p] * d * d)
                         coef = -T(2) * η_A[p] * d          # ∂E_pq/∂r_avg = E_pq·coef
-                        B = zero(T); Bth = zero(T)
+                        B, Bth = zero(T), zero(T)
                         colbase = base + ((p-1)*n_shf_r + (q-1)) * n_th
                         for l in 1:n_th
                             A    = adj[i, colbase + l]
@@ -1232,13 +1238,13 @@ end
                     theta = acos(T(0.95) * c)
                     base  = split + (pair_idx-1) * n_eta_A * n_shf_r * n_th
 
-                    SB = zero(T); SB_ravg = zero(T); SB_th = zero(T)
+                    SB, SB_ravg, SB_th = zero(T), zero(T), zero(T)
                     for p in 1:n_eta_A
                         for q in 1:n_shf_r
                             d    = r_avg - r_s_A[q]
                             E_pq = exp(-η_A[p] * d * d)
                             coef = -T(2) * η_A[p] * d
-                            B = zero(T); Bth = zero(T)
+                            B, Bth = zero(T), zero(T)
                             colbase = base + ((p-1)*n_shf_r + (q-1)) * n_th
                             for l in 1:n_th
                                 A    = adj[i, colbase + l]
@@ -1322,7 +1328,8 @@ end
 @kernel inbounds=true function csr_scatter_kernel!(idx, cur, @Const(pairs))
     n = @index(Global, Linear)
     if n <= length(pairs)
-        p = pairs[n]; i = p[1]; j = p[2]
+        p = pairs[n]
+        i, j = p[1], p[2]
         pi = KernelAbstractions.@atomic cur[i] += one(Int32)
         idx[pi] = j
         pj = KernelAbstractions.@atomic cur[j] += one(Int32)
@@ -1387,7 +1394,8 @@ function build_neighbor_csr(coords::AbstractVector{SVector{D,T}}, r_c_max::T, bo
     off = Vector{Int32}(undef, n + 1)
     off[1] = 0
     @inbounds for i in 1:n
-        ci = coords[i]; c = 0
+        ci = coords[i]
+        c = 0
         for j in 1:n
             j == i && continue
             sum(abs2, Molly.vector(ci, coords[j], boundary)) < rc2 && (c += 1)
@@ -1396,7 +1404,8 @@ function build_neighbor_csr(coords::AbstractVector{SVector{D,T}}, r_c_max::T, bo
     end
     idx = Vector{Int32}(undef, off[n+1])
     @inbounds for i in 1:n
-        ci = coords[i]; pos = off[i]
+        ci = coords[i]
+        pos = off[i]
         for j in 1:n
             j == i && continue
             if sum(abs2, Molly.vector(ci, coords[j], boundary)) < rc2
@@ -1481,11 +1490,16 @@ function Molly.compute_aevs_ka(
     aevs = KernelAbstractions.zeros(ka_backend, T, n_atoms, aev_len)
 
     # Move parameter arrays to the same backend
-    η_R_d   = KernelAbstractions.allocate(ka_backend, T, length(p.η_R)); copyto!(η_R_d,  p.η_R)
-    r_s_R_d = KernelAbstractions.allocate(ka_backend, T, length(p.r_s_R)); copyto!(r_s_R_d, p.r_s_R)
-    η_A_d   = KernelAbstractions.allocate(ka_backend, T, length(p.η_A)); copyto!(η_A_d,  p.η_A)
-    r_s_A_d = KernelAbstractions.allocate(ka_backend, T, length(p.r_s_A)); copyto!(r_s_A_d, p.r_s_A)
-    θ_s_d   = KernelAbstractions.allocate(ka_backend, T, length(p.θ_s)); copyto!(θ_s_d,  p.θ_s)
+    η_R_d   = KernelAbstractions.allocate(ka_backend, T, length(p.η_R))
+    copyto!(η_R_d,  p.η_R)
+    r_s_R_d = KernelAbstractions.allocate(ka_backend, T, length(p.r_s_R))
+    copyto!(r_s_R_d, p.r_s_R)
+    η_A_d   = KernelAbstractions.allocate(ka_backend, T, length(p.η_A))
+    copyto!(η_A_d,  p.η_A)
+    r_s_A_d = KernelAbstractions.allocate(ka_backend, T, length(p.r_s_A))
+    copyto!(r_s_A_d, p.r_s_A)
+    θ_s_d   = KernelAbstractions.allocate(ka_backend, T, length(p.θ_s))
+    copyto!(θ_s_d,  p.θ_s)
 
     if isnothing(neighbors)
         kernel! = aev_kernel!(ka_backend, workgroup)
@@ -1566,7 +1580,9 @@ function Molly.compute_ani_energy_ka(
     groups  = [Int32.(findall(==(s), sp_host)) for s in 1:n_species]
     idx_dev = map(groups) do g
         (on_gpu && !isempty(g)) || return g
-        d = KernelAbstractions.allocate(ka_backend, Int32, length(g)); copyto!(d, g); d
+        d = KernelAbstractions.allocate(ka_backend, Int32, length(g))
+        copyto!(d, g)
+        return d
     end
 
     n_ens = length(pot.ps_vec)
@@ -1609,7 +1625,8 @@ function nn_energy_and_grad(model, ps, x; energy::Bool=true)
     zs = Vector{typeof(x)}(undef, L)       # pre-activations (typed → no dynamic dispatch)
     a  = x
     for k in 1:L
-        W = ps[k].weight; b = ps[k].bias
+        W = ps[k].weight
+        b = ps[k].bias
         z = W * a .+ b
         zs[k] = z
         a = layers[k].activation === identity ? z : layers[k].activation.(z)
@@ -1643,7 +1660,9 @@ function ani_energy_aev_grad_ka(aevs, species, pot, n_species::Int; backend=noth
     groups  = [Int32.(findall(==(s), sp_host)) for s in 1:n_species]
     idx_dev = map(groups) do g
         (on_gpu && !isempty(g)) || return g
-        d = KernelAbstractions.allocate(ka_backend, Int32, length(g)); copyto!(d, g); d
+        d = KernelAbstractions.allocate(ka_backend, Int32, length(g))
+        copyto!(d, g)
+        return d
     end
 
     dEdAEV = KernelAbstractions.zeros(ka_backend, eltype(aevs), n_atoms, aev_len)
@@ -1652,7 +1671,8 @@ function ani_energy_aev_grad_ka(aevs, species, pot, n_species::Int; backend=noth
     E = 0.0
     for ens_i in 1:n_ens
         for s in 1:n_species
-            g = groups[s]; isempty(g) && continue
+            g = groups[s]
+            isempty(g) && continue
             sym   = Symbol(idx_to_elem[s])
             batch = permutedims(aevs[idx_dev[s], :])          # (aev_len, n_s)
             ps_d  = getfield(ps_dev_all[ens_i], sym)
@@ -1672,20 +1692,30 @@ function aev_vjp_ka(adj, coords::AbstractVector{SVector{D,T}}, species, p, n_spe
                     backend=nothing, neighbors=:auto, boundary=nothing, which=:both) where {D,T}
     ka_backend = isnothing(backend) ? KernelAbstractions.get_backend(coords) : backend
     n_atoms = length(coords)
-    n_eta_R = length(p.η_R); n_shf_R = length(p.r_s_R)
-    n_eta_A = length(p.η_A); n_shf_r = length(p.r_s_A); n_th = length(p.θ_s)
+    n_eta_R = length(p.η_R)
+    n_shf_R = length(p.r_s_R)
+    n_eta_A = length(p.η_A)
+    n_shf_r = length(p.r_s_A)
+    n_th = length(p.θ_s)
     n_rad_per = n_eta_R * n_shf_R
     split     = n_species * n_rad_per
-    r_c_R = T(p.r_c_R); r_c_A = T(p.r_c_A); ζ = T(p.ζ)
+    r_c_R = T(p.r_c_R)
+    r_c_A = T(p.r_c_A)
+    ζ = T(p.ζ)
     bdy   = boundary_for_kernel(boundary, Val(D), T)
 
     off_d, idx_d = csr_device_arrays(neighbors, n_atoms, coords, max(r_c_R, r_c_A), bdy, ka_backend)
 
-    η_R_d   = KernelAbstractions.allocate(ka_backend, T, n_eta_R); copyto!(η_R_d,  p.η_R)
-    r_s_R_d = KernelAbstractions.allocate(ka_backend, T, n_shf_R); copyto!(r_s_R_d, p.r_s_R)
-    η_A_d   = KernelAbstractions.allocate(ka_backend, T, n_eta_A); copyto!(η_A_d,  p.η_A)
-    r_s_A_d = KernelAbstractions.allocate(ka_backend, T, n_shf_r); copyto!(r_s_A_d, p.r_s_A)
-    θ_s_d   = KernelAbstractions.allocate(ka_backend, T, n_th);    copyto!(θ_s_d,  p.θ_s)
+    η_R_d   = KernelAbstractions.allocate(ka_backend, T, n_eta_R)
+    copyto!(η_R_d,  p.η_R)
+    r_s_R_d = KernelAbstractions.allocate(ka_backend, T, n_shf_R)
+    copyto!(r_s_R_d, p.r_s_R)
+    η_A_d   = KernelAbstractions.allocate(ka_backend, T, n_eta_A)
+    copyto!(η_A_d,  p.η_A)
+    r_s_A_d = KernelAbstractions.allocate(ka_backend, T, n_shf_r)
+    copyto!(r_s_A_d, p.r_s_A)
+    θ_s_d   = KernelAbstractions.allocate(ka_backend, T, n_th)
+    copyto!(θ_s_d,  p.θ_s)
 
     dcoords = KernelAbstractions.zeros(ka_backend, T, 3, n_atoms)
 

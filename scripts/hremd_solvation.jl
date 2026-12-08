@@ -46,10 +46,8 @@ lambda_schedule = FT.(range(1.0, stop=0.0, length=N_LAMBDA_STATES))
 scheduler = Molly.DefaultLambdaScheduler(dual=true, intraLJ=true)
 
 # --- Force Field Setup ---
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
-ff_dir   = joinpath(data_dir, "force_fields")
 ff = MolecularForceField(
-    joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])...;
+    joinpath.(Molly.force_field_dir(), ["amber14/tip3p.xml", "testing/benzene.xml"])...;
     units=true,
     float_type=FT,
 )
@@ -199,7 +197,7 @@ solute_idx = 1:12
 
 # 4 nm cube of TIP3P water with 0.15 M NaCl, large enough for the 1 nm cutoff
 repsys_solv, thermo_solv, base_solv = setup_alchemical_hremd(
-    joinpath(data_dir, "benzene_solv.pdb"),
+    joinpath(Molly.data_dir(), "benzene_solv.pdb"),
     solute_idx,
     "$(OUTPUT_PREFIX)_solvated";
     is_vacuum=false,
@@ -208,7 +206,7 @@ repsys_solv, thermo_solv, base_solv = setup_alchemical_hremd(
 println()
 
 repsys_vac, thermo_vac, base_vac = setup_alchemical_hremd(
-    joinpath(data_dir, "benzene_vac.pdb"),
+    joinpath(Molly.data_dir(), "benzene_vac.pdb"),
     solute_idx,
     "$(OUTPUT_PREFIX)_vacuum";
     is_vacuum=true,

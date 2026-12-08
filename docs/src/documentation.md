@@ -353,15 +353,14 @@ Files for common force fields can be found at [OpenMM](https://github.com/openmm
 This sets up a system in the same data structures as above and that is simulated in the same way.
 Here we carry out an energy minimization, simulate with a Langevin integrator in the NPT ensemble and use a [`TrajectoryWriter`](@ref) to write the trajectory as a DCD file (or another file format, by changing the file extension).
 ```julia
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 T = Float32 # Float32 is much faster on GPU
 ff = MolecularForceField(
-    joinpath(data_dir, "force_fields", "amber14", "protein.ff14SB.xml"),
-    joinpath(data_dir, "force_fields", "amber14", "tip3p.xml"),
+    joinpath(Molly.force_field_dir(), "amber14", "protein.ff14SB.xml"),
+    joinpath(Molly.force_field_dir(), "amber14", "tip3p.xml"),
 )
 
 sys = System(
-    joinpath(data_dir, "6mrr_equil.pdb"),
+    joinpath(Molly.data_dir(), "6mrr_equil.pdb"),
     ff;
     nonbonded_method=SetupPME(),
     loggers=(
@@ -487,13 +486,12 @@ For example, water can be loaded from various formats:
 ```julia
 using Molly, Test
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
-ff = MolecularForceField(joinpath(data_dir, "force_fields", "tip3p.xml"))
+ff = MolecularForceField(joinpath(Molly.force_field_dir(), "tip3p.xml"))
 
-water_pdb  = System(joinpath(data_dir, "water_formats", "water.pdb" ), ff)
-water_cif  = System(joinpath(data_dir, "water_formats", "water.cif" ), ff)
-water_mol2 = System(joinpath(data_dir, "water_formats", "water.mol2"), ff)
-water_sdf  = System(joinpath(data_dir, "water_formats", "water.sdf" ), ff) # Residue inferred for SDF
+water_pdb  = System(joinpath(Molly.data_dir(), "water_formats", "water.pdb" ), ff)
+water_cif  = System(joinpath(Molly.data_dir(), "water_formats", "water.cif" ), ff)
+water_mol2 = System(joinpath(Molly.data_dir(), "water_formats", "water.mol2"), ff)
+water_sdf  = System(joinpath(Molly.data_dir(), "water_formats", "water.sdf" ), ff) # Residue inferred for SDF
 
 @test potential_energy(water_pdb ) ≈ potential_energy(water_cif) ≈
       potential_energy(water_mol2) ≈ potential_energy(water_sdf)
@@ -531,7 +529,6 @@ We use `Float64` to set internal ReaxFF calculations to double-precision, which 
 using Molly
 using CUDA
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 float_type = Float64
 array_type = CuArray
 ```
@@ -546,7 +543,7 @@ The `force_field_file` argument selects the parameter file, while `float_type` a
 
 ```julia
 reaxff = ReaxFF(
-    force_field_file=joinpath(data_dir, "force_fields", "ReaxFF", "Chenoweth_2008_CHO.ff"),
+    force_field_file=joinpath(Molly.force_field_dir(), "ReaxFF", "Chenoweth_2008_CHO.ff"),
     float_type=float_type,
     array_type=array_type
 )
@@ -568,7 +565,7 @@ These loggers run during minimization, equilibration, and production.
 
 ```julia
 sys = System(
-    joinpath(data_dir, "ReaxFF", "methane_oxidation.pdb"),
+    joinpath(Molly.data_dir(), "ReaxFF", "methane_oxidation.pdb"),
     reaxff;
     boundary=CubicBoundary(float_type(2.5)u"nm"),
     array_type=array_type,
@@ -666,18 +663,17 @@ With a buffer distance given by `dist_buffer`, the neighbor finder rebuilds the 
 using Molly
 using CUDA
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 float_type = Float64
 array_type = CuArray
 
 reaxff = ReaxFF(
-    force_field_file=joinpath(data_dir, "force_fields", "ReaxFF", "Monti_2013_CHONSMgPNaCuCl.ff"),
+    force_field_file=joinpath(Molly.force_field_dir(), "ReaxFF", "Monti_2013_CHONSMgPNaCuCl.ff"),
     float_type=float_type,
     array_type=array_type
 )
 
 sys = System(
-    joinpath(data_dir, "ReaxFF", "1UBQ_solvated.pdb"),
+    joinpath(Molly.data_dir(), "ReaxFF", "1UBQ_solvated.pdb"),
     reaxff;
     boundary=CubicBoundary(float_type(6.503)u"nm"),
     array_type=array_type,
@@ -723,7 +719,7 @@ Enable the correction by setting `smoothness_correction=true` when constructing 
 
 ```julia
 reaxff = ReaxFF(
-    force_field_file=joinpath(data_dir, "force_fields", "ReaxFF", "Chenoweth_2008_CHO.ff"),
+    force_field_file=joinpath(Molly.force_field_dir(), "ReaxFF", "Chenoweth_2008_CHO.ff"),
     float_type=float_type,
     array_type=array_type,
     smoothness_correction=true,
@@ -745,13 +741,12 @@ For example, to run temperature REMD on a protein with 4 replicas and attempt ex
 using Molly
 using Statistics
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 ff = MolecularForceField(
-    joinpath(data_dir, "force_fields", "ff99SBildn.xml"),
-    joinpath(data_dir, "force_fields", "tip3p.xml"),
+    joinpath(Molly.force_field_dir(), "ff99SBildn.xml"),
+    joinpath(Molly.force_field_dir(), "tip3p.xml"),
 )
 
-sys = System(joinpath(data_dir, "6mrr_equil.pdb"), ff)
+sys = System(joinpath(Molly.data_dir(), "6mrr_equil.pdb"), ff)
 
 minimizer = SteepestDescentMinimizer()
 simulate!(sys, minimizer)

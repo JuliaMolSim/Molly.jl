@@ -1,5 +1,4 @@
 # Read files to set up a system
-# See OpenMM source code
 
 export
     place_atoms,
@@ -341,7 +340,7 @@ end
 
 function resolve_proper_torsion(ff::MolecularForceField, t1::AbstractString, t2::AbstractString,
                                 t3::AbstractString, t4::AbstractString)
-    # OpenMM-style lazy resolution via resolver
+    # Lazy resolution via resolver
     p,  pspec  = find_proper_match(t1, t2, t3, t4; resolver=ff.torsion_resolver,
                                                         type_to_class=ff.type_to_class)
     pr, prspec = find_proper_match(t4, t3, t2, t1; resolver=ff.torsion_resolver,
@@ -521,8 +520,8 @@ Each residue is matched to a residue template of the force field, and a
     `rigid_water=false` gives rigid water.
 - `constraint_algorithm=SetupSETTLE()`: Constraint algorithm to use for enforcing the
     constraints. Can be an instance of [`SetupSETTLE`](@ref), [`SetupLINCS`](@ref) or
-    [`SetupSHAKE_RATTLE`](@ref). The default uses SETTLE for rigid water, as GROMACS and
-    OpenMM do, and LINCS for the other constraints.
+    [`SetupSHAKE_RATTLE`](@ref). The default uses SETTLE for rigid water and LINCS for
+    the other constraints.
 - `nonbonded_method=SetupCoulombReactionField()`: method for long range interaction summation,
     can be an instance of [`SetupCoulombReactionField`](@ref) (reaction field method),
     [`SetupPME`](@ref) (particle mesh Ewald summation), [`SetupEwald`](@ref)

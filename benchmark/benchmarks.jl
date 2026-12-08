@@ -144,13 +144,10 @@ for (name, args) in runs
     SUITE["simulation"][name] = @benchmarkable test_sim($(args[1]), $(args[2]), $(args[3]), $(args[4]))
 end
 
-data_dir = normpath(@__DIR__, "..", "data")
-ff_dir = joinpath(data_dir, "force_fields")
-openmm_dir = joinpath(data_dir, "openmm_6mrr")
-
-ff = MolecularForceField(joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...)
+openmm_dir = joinpath(Molly.data_dir(), "openmm_6mrr")
+ff = MolecularForceField(joinpath.(Molly.force_field_dir(), ["ff99SBildn.xml", "tip3p.xml"])...)
 velocities = SVector{3}.(eachrow(readdlm(joinpath(openmm_dir, "velocities_300K.txt"))))u"nm * ps^-1"
-sys = System(joinpath(data_dir, "6mrr_equil.pdb"), ff; velocities=velocities)
+sys = System(joinpath(Molly.data_dir(), "6mrr_equil.pdb"), ff; velocities=velocities)
 sim = VelocityVerlet(dt=0.0005u"ps")
 n_steps = 25
 

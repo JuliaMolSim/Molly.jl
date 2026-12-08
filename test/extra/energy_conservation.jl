@@ -95,8 +95,6 @@ using Test
 end
 
 @testset "ReaxFF energy conservation" begin
-    data_dir = normpath(@__DIR__, "..", "..", "data")
-
     array_types = (
         Array,
         (CUDA.functional() ? (CuArray,) : ())...,
@@ -111,7 +109,7 @@ end
             qeq_tolerance = 1e-12
 
             reaxff = ReaxFF(
-                force_field_file=joinpath(data_dir, "force_fields", "ReaxFF",
+                force_field_file=joinpath(Molly.force_field_dir(), "ReaxFF",
                                           "Monti_2013_CHONSMgPNaCuCl.ff"),
                 float_type=float_type,
                 array_type=array_type,
@@ -119,7 +117,7 @@ end
             )
 
             sys = System(
-                joinpath(data_dir, "crambin.pdb"),
+                joinpath(Molly.data_dir(), "crambin.pdb"),
                 reaxff,
                 boundary=CubicBoundary(float_type(5.3004)u"nm"),
                 array_type=array_type,

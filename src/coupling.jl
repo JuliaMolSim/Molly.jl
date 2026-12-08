@@ -76,7 +76,7 @@ function apply_coupling_with_pressure_kin_tensor!(sys, buffers, coupler, sim, ne
 end
 
 @doc raw"""
-    ImmediateThermostat(temperature) <: AbstractThermostat
+    ImmediateThermostat(temperature)
 
 The immediate velocity rescaling thermostat for controlling temperature.
 
@@ -103,7 +103,7 @@ function apply_coupling!(sys, buffers, thermostat::ImmediateThermostat, sim, nei
 end
 
 @doc raw"""
-    VelocityRescaleThermostat(temperature, coupling_const; n_steps=1) <: AbstractThermostat
+    VelocityRescaleThermostat(temperature, coupling_const; n_steps=1)
 
 The stochastic velocity rescaling thermostat.
 
@@ -178,7 +178,7 @@ function apply_coupling!(sys::System{<:Any, AT}, buffers, thermostat::VelocityRe
 end
 
 """
-    AndersenThermostat(temperature, coupling_const) <: AbstractThermostat
+    AndersenThermostat(temperature, coupling_const)
 
 The Andersen thermostat for controlling temperature.
 
@@ -240,7 +240,7 @@ function apply_coupling!(sys::System{<:Any, AT, T}, buffers, thermostat::Anderse
 end
 
 @doc raw"""
-    BerendsenThermostat(temperature, coupling_const) <: AbstractThermostat
+    BerendsenThermostat(temperature, coupling_const)
 
 The Berendsen thermostat for controlling temperature.
 
@@ -272,7 +272,7 @@ end
     BerendsenBarostat(pressure, coupling_const;
                       coupling_type=:isotropic,
                       compressibility=4.6e-5u"bar^-1",
-                      max_scale_frac=0.1, n_steps=30) <: AbstractBarostat
+                      max_scale_frac=0.1, n_steps=30)
 
 The Berendsen barostat for controlling pressure.
 
@@ -513,7 +513,7 @@ end
     CRescaleBarostat(pressure, coupling_const;
                      coupling_type=:isotropic,
                      compressibility=4.6e-5u"bar^-1",
-                     max_scale_frac=0.1, n_steps=30) <: AbstractBarostat
+                     max_scale_frac=0.1, n_steps=30)
 
 The stochastic cell rescale barostat.
 
@@ -764,7 +764,7 @@ end
     MonteCarloBarostat(pressure, temperature, boundary; coupling_type=:isotropic,
                        n_steps=30, n_iterations=1,
                        scale_factor=0.01, scale_increment=1.1, max_volume_frac=0.3,
-                       trial_find_neighbors=false) <: AbstractBarostat
+                       trial_find_neighbors=false)
 
 The Monte Carlo barostat for controlling pressure.
 

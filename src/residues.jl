@@ -1,4 +1,4 @@
-# Deal with residues
+# Deal with residues, i.e. a molecule or a monomer in a polymer
 
 # Struct to carry the information necessary to represent the residue templates
 #   defined in the force field XML files
@@ -103,7 +103,7 @@ function load_replacements(; xmlpath=nothing, resname_replacements=nothing,
     end
 
     if isnothing(xmlpath)
-        xmlpath = normpath(@__DIR__, "..", "data", "force_fields", "pdbNames.xml")
+        xmlpath = joinpath(force_field_dir(), "pdbNames.xml")
     end
 
     doc = readxml(xmlpath)
@@ -167,7 +167,7 @@ end
 # Loads the standard topology for the residues
 function load_bond_definitions(; xmlpath=nothing, standardBonds=nothing)
     if isnothing(xmlpath)
-        xmlpath = normpath(@__DIR__, "..", "data", "force_fields", "residues.xml")
+        xmlpath = joinpath(force_field_dir(), "residues.xml")
     end
     if isnothing(standardBonds)
         standardBonds = Dict{String, Vector{Tuple{String, String}}}()

@@ -494,7 +494,6 @@ function check_velocity_constraints(sys::System{<:Any, <:Any, FT}, ca::SETTLE) w
     return maximum(Array(max_storage)) < ustrip(ca.vel_tolerance)
 end
 
-# Conversion to another float type, units or device, see `System(sys; ...)`
 # Constraints are converted on the CPU, the System constructor moves them to the device
 function convert_component(c::SystemConversion, s::SETTLE)
     return SETTLE(

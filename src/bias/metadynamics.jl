@@ -26,8 +26,6 @@ function validate_positive_finite(value, label::AbstractString)
 end
 
 """
-    AbstractMetadynamicsMemory
-
 Abstract type for the different ways a [`Metadynamics`](@ref) can store deposited
 Gaussian hills.
 

@@ -1413,7 +1413,6 @@ function check_velocity_constraints(sys::System{<:Any, <:Any, FT}, ca::SHAKE_RAT
     return maximum(cluster_maxes) < ustrip(ca.vel_tolerance)
 end
 
-# Conversion to another float type, units or device, see `System(sys; ...)`
 # Constraints are converted on the CPU, the System constructor moves them to the device
 function convert_component(c::SystemConversion, sr::SHAKE_RATTLE)
     clusters = map((sr.clusters12, sr.clusters23, sr.clusters34, sr.angle_clusters)) do cl

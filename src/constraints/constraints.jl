@@ -724,7 +724,6 @@ function constraints_to_bonds(sys::System{<:Any, AT, T}, k_in) where {AT, T}
     end
 end
 
-# Conversion to another float type, units or device, see `System(sys; ...)`
 # AngleConstraint stores the third distance rather than the angle, so the angle is found
 #   from the converted distances
 function convert_component(c::SystemConversion, ac::AngleConstraint)

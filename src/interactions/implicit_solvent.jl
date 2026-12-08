@@ -253,8 +253,7 @@ const gbn2_data_m0 = [
     0.0128101, 0.0119627, 0.0111863,
 ]u"nm^-1" .* 10
 
-# A carboxylate O is an O bonded only to a C that has three bonds, one of them to another O,
-# Matching OpenMM https://github.com/openmm/openmm/blob/master/wrappers/python/openmm/app/internal/customgbforces.py
+# A carboxylate O is an O bonded only to a C that has three bonds, one of them to another O
 function atoms_carboxylate_O(atoms_data, bonds)
     n_atoms = length(atoms_data)
     carboxylate_O = falses(n_atoms)
@@ -2315,7 +2314,6 @@ AtomsCalculators.@generate_interface function AtomsCalculators.potential_energy(
     return gbsa_energy(sys, inter, Bs, inter.buffer_atom_charges, n_threads)
 end
 
-# Conversion to another float type, units or device, see `System(sys; ...)`
 # Fields of implicit solvent holding the values it was set up from, which are kept as they are
 #   since setup takes them with units and in Float64 for any system
 const gbsa_setup_fields = (:element_to_radius, :element_to_screen, :element_to_screen_nucleic,

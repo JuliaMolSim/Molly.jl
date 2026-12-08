@@ -1,5 +1,4 @@
 mutable struct TSSLocalEstimator{T, ES, AS, ST, AG}
-
     state_space::ES  # The different hamiltonians
     active_state::AS # The hamiltonian that is currently active
 
@@ -31,7 +30,6 @@ mutable struct TSSLocalEstimator{T, ES, AS, ST, AG}
     history::Union{Nothing, TSSEpochHistory{T}} # Optional epoch history forgetting state
     adaptive_gamma::AG # Optional adaptive reference-density estimator
     adaptive_moments::Union{Nothing, Matrix{T}} # Retained moments for adaptive gamma
-
 end
 
 function Base.show(io::IO, state::TSSLocalEstimator)

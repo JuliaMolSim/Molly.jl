@@ -313,7 +313,7 @@ end
 @testset "End states" begin
     etol, ftol = 1e-6u"kJ * mol^-1", 1e-6u"kJ * mol^-1 * nm^-1"
     solute = collect(1:12)
-    ff_solv = MolecularForceField(joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])...;
+    ff_solv = MolecularForceField(joinpath.(ff_dir, ["amber14/tip3p.xml", "testing/benzene.xml"])...;
                                   units=true)
     is_disp(g) = g isa LJDispersionCorrection || g isa Molly.LJDispersionCorrectionλ
     without_disp(s) = Tuple(g for g in s.general_inters if !is_disp(g))
@@ -377,7 +377,7 @@ end
     # The soft core parameters with units, such as the σQ of the Gapsys Coulomb soft cores,
     #   follow the units of the system
     function benzene_λ(units, nonbonded, coulomb_softcore)
-        ff = MolecularForceField(joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])...;
+        ff = MolecularForceField(joinpath.(ff_dir, ["amber14/tip3p.xml", "testing/benzene.xml"])...;
                                  units=units)
         sys = System(joinpath(data_dir, "benzene_solv.pdb"), ff; units=units,
                      nonbonded_method=nonbonded, dist_cutoff=(units ? 1.0u"nm" : 1.0),
@@ -784,7 +784,7 @@ end
     #   GPU may count differently, so the atoms are moved randomly by a little. Each call on
     #   the GPU gets other coordinates than the call before it, so that a call that used
     #   data of the call before would differ.
-    ff_solv = MolecularForceField(joinpath.(ff_dir, ["tip3p.xml", "testing/benzene.xml"])...)
+    ff_solv = MolecularForceField(joinpath.(ff_dir, ["amber14/tip3p.xml", "testing/benzene.xml"])...)
     function abfe_system(AT)
         sys = System(joinpath(data_dir, "benzene_solv.pdb"), ff_solv;
                      nonbonded_method=SetupPME(), dist_cutoff=1.0u"nm", center_coords=false,

@@ -12,7 +12,8 @@ export
     CalcRMSD,
     CalcTorsion
 
-@public cv_gradient, cv_period
+@public cv_gradient,
+    cv_period
 
 # Defined in Enzyme extension, but available here for use in testing
 function cv_gradient_enzyme end
