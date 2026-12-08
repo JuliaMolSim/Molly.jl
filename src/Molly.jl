@@ -17,7 +17,6 @@ import AtomsCalculators
 import BioStructures
 import CellListMap
 import Chemfiles
-using Combinatorics
 using DataStructures
 using Distances
 using Distributions
