@@ -59,7 +59,6 @@ end
 include("types.jl")
 include("sparse_pairs.jl")
 include("parameters.jl")
-include("conversion.jl")
 include("units.jl")
 include("tile_launch_config.jl")
 include("spatial.jl")
