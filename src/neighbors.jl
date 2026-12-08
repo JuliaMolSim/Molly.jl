@@ -3011,7 +3011,7 @@ first approximation of the cell list structure.
 The number of dimensions `dims` is inferred from the boundary or `x0`, or assumed
 to be 3 otherwise.
 
-The `boundary` parameter is required, and must be a [`Molly.AbstractBoundary`](@ref). 
+The `boundary` parameter is required, and must be a [`Molly.AbstractBoundary`](@ref).
 Infinite boundaries are only accepted in all dimensions.
 
 CellListMap.jl chooses how many batches to split the work over from the number of Julia
@@ -3037,7 +3037,7 @@ auto_dist_buffer(::Type{CellListMapNeighborFinder}) = 0.2u"nm"
 
 tracks_displacements(nf::CellListMapNeighborFinder) = nf.auto_update
 
-function clm_unitcell_arg(b::Union{CubicBoundary, RectangularBoundary}) 
+function clm_unitcell_arg(b::Union{CubicBoundary, RectangularBoundary})
     uc = b.side_lengths
     D = size(uc, 1)
     if any(isinf.(uc))
@@ -3051,13 +3051,13 @@ function clm_unitcell_arg(b::Union{CubicBoundary, RectangularBoundary})
     return uc, D
 end
 
-function clm_unitcell_arg(b::TriclinicBoundary) 
+function clm_unitcell_arg(b::TriclinicBoundary)
     uc = hcat(b.basis_vectors...)
     D = size(uc, 1)
     return uc, D
 end
 
-# This function sets up the ParticleSystem structure for CellListMap. 
+# This function sets up the ParticleSystem structure for CellListMap.
 function CellListMapNeighborFinder(;
                                    n_atoms=nothing,
                                    dist_cutoff::T,
@@ -3185,7 +3185,7 @@ end
 
 function find_neighbors(sys::System{D, AT},
                         nf::CellListMapNeighborFinder,
-                        current_neighbors=sys.neighbor_finder.clm_particlesystem.neighbors, 
+                        current_neighbors=sys.neighbor_finder.clm_particlesystem.neighbors,
                         step_n::Integer=0,
                         force_recompute::Bool=false;
                         n_threads::Integer=Threads.nthreads()) where {D, AT}

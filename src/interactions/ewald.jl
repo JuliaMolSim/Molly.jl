@@ -526,7 +526,7 @@ function PME(dist_cutoff, atoms, boundary; error_tol=default_ewald_error_tol, or
     end
     # The three B-spline dimensions are flattened into one axis to keep these 2D. The atom
     # index goes last on CPU, so that the values belonging to an atom share a cache line,
-    # and first on GPU, so that neighbouring threads touch neighbouring elements. See
+    # and first on GPU, so that neighboring threads touch neighboring elements. See
     # `atom_last`, which hides the difference from the code that uses them.
     if AT <: AbstractGPUArray
         grid_indices = to_device(zeros(Int, n_atoms, 3), AT)
@@ -905,7 +905,7 @@ end
 
 # GPU version, one thread per (atom, z slice) pair. `order` threads cooperate on each
 # atom, which gives `order` times the parallelism of one thread per atom and makes the
-# threads of an atom write neighbouring grid points, as in the OpenMM implementation
+# threads of an atom write neighboring grid points, as in the OpenMM implementation
 @inline function spread_charge_slice!(charge_grid, grid_indices, bsplines_θ, mesh_dims, order,
                                       atoms, scheduler, i, iz, ::Val{T}) where T
     q = effective_charge(scheduler, atoms[i], Val(T))
@@ -1262,7 +1262,7 @@ function recip_conv_gpu!(buffer_virial, buffer, recip_grid, bsm_x, bsm_y, bsm_z,
     return nothing
 end
 
-# One thread per grid point, indexed so that neighbouring threads touch neighbouring grid
+# One thread per grid point, indexed so that neighboring threads touch neighboring grid
 # points. `recip_grid` is stored z fastest, so z has to be the fastest varying index of
 # the launch as well.
 @kernel function recip_conv_kernel!(vir, esum_arr, recip_grid, @Const(bsm_x), @Const(bsm_y),
@@ -1340,7 +1340,7 @@ end
 # GPU version, one thread per (atom, z slice) pair as for the charge spreading. Each of
 # the `order` threads of an atom accumulates a partial force over its own z slice and
 # adds it atomically, which gives `order` times the parallelism of one thread per atom
-# and makes the threads of an atom read neighbouring grid points.
+# and makes the threads of an atom read neighboring grid points.
 @inline function interpolate_force_slice!(Fs_flat, charge_grid, grid_indices, bsplines_θ,
                             bsplines_dθ, recip_box, mesh_dims, order, unit_scale, atoms,
                             scheduler, ::Val{T}, i, iz) where T
@@ -2116,7 +2116,7 @@ end
 
 # GPU version, one thread per (atom, z slice) pair. `order` threads cooperate on each
 # atom, which gives `order` times the parallelism of one thread per atom and makes the
-# threads of an atom write neighbouring grid points, as in the OpenMM implementation
+# threads of an atom write neighboring grid points, as in the OpenMM implementation
 @inline function spread_charge_slice_batch!(charge_grid, grid_indices, bsplines_θ, mesh_dims, order,
                                       atoms, scheduler, b, i, iz, ::Val{T}) where T
     q = effective_charge(scheduler, atoms[i], Val(T), T(b-1))
@@ -2258,7 +2258,7 @@ function recip_conv_batch!(vir, buffer_virial, recip_grid::AbstractArray{Complex
     return sum(vec(sum(buffer, dims=[1,2,3])) * energy_units / 2 .* (1-λ,λ))
 end
 
-# One thread per grid point, indexed so that neighbouring threads touch neighbouring grid
+# One thread per grid point, indexed so that neighboring threads touch neighboring grid
 # points. `recip_grid` is stored z fastest, so z has to be the fastest varying index of
 # the launch as well.
 @kernel function recip_conv_kernel_batch!(vir, esum_arr, recip_grid, @Const(bsm_x), @Const(bsm_y),
@@ -2288,7 +2288,7 @@ end
 # GPU version, one thread per (atom, z slice) pair as for the charge spreading. Each of
 # the `order` threads of an atom accumulates a partial force over its own z slice and
 # adds it atomically, which gives `order` times the parallelism of one thread per atom
-# and makes the threads of an atom read neighbouring grid points.
+# and makes the threads of an atom read neighboring grid points.
 @inline function interpolate_force_slice_batch!(Fs_flat, charge_grid, grid_indices, bsplines_θ,
                             bsplines_dθ, recip_box, mesh_dims, order, unit_scale, atoms,
                             scheduler, ::Val{T}, b, i, iz) where T

@@ -25,7 +25,6 @@ Base.:+(b1::HarmonicBond, b2::HarmonicBond) = HarmonicBond(k=(b1.k + b2.k), r0=(
 parameter_prefix(::HarmonicBond, inter_type) = "inter_HB_$(inter_type)_"
 parameter_fields(::Type{<:HarmonicBond}) = ((:k, "k"), (:r0, "r0"))
 
-
 @inline function force(b::HarmonicBond, coord_i, coord_j, boundary, args...)
     ab = vector(coord_i, coord_j, boundary)
     c = b.k * (norm(ab) - b.r0)
@@ -95,7 +94,6 @@ function to_lambda_function_single(interA::HarmonicBond, interB::Nothing;
     return HarmonicBondλ(k=(k_A, k_B), r0=(r0_A, r0_B), λ_mixing=λ_mixing, scheduler=scheduler)
 end
 
-
 function to_lambda_function_single(interA::Nothing, interB::HarmonicBond; 
                                    λ_mixing=MinimumMixing(), scheduler=DefaultLambdaScheduler())
     k_A  = interB.k
@@ -105,7 +103,6 @@ function to_lambda_function_single(interA::Nothing, interB::HarmonicBond;
     
     return HarmonicBondλ(k=(k_A, k_B), r0=(r0_A, r0_B), λ_mixing=λ_mixing, scheduler=scheduler)
 end
-
 
 function update_lambda_function(existing_lambda::HarmonicBondλ, interB::HarmonicBond)
     return HarmonicBondλ(k=(existing_lambda.k[1], interB.k), 

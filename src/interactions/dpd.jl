@@ -85,7 +85,6 @@ parameter_prefix(::DPDInteraction) = "inter_DPD_"
 parameter_fields(::Type{<:DPDInteraction}) =
     ((:a, "a"), (:γ, "γ"), (:σ, "σ"), (:r_c, "r_c"))
 
-
 # Deterministic per-pair Gaussian noise via hash-based Box-Muller transform.
 # Symmetric in (i, j) to ensure momentum conservation.
 @inline function dpd_gaussian(idx_i::Integer, idx_j::Integer, step_n::Integer, key::Integer)::Float32

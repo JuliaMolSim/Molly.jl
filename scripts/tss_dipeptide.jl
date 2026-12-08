@@ -31,7 +31,6 @@ N_PRES = Int(floor(FT(0.1 * TAU_P / DT)))
 
 barostat = CRescaleBarostat(PRES, TAU_P; n_steps = N_PRES)
 
-
 ##
 
 ff = MolecularForceField(
@@ -50,7 +49,6 @@ sys = System(
     hydrogen_mass=3,
 )
 
-
 ##
 
 minim = SteepestDescentMinimizer(max_steps = 5000)
@@ -67,7 +65,6 @@ PHI_INDS = [5, 7, 9, 15]
 PSI_INDS = [7, 9, 15, 17]
 PHI_CV = CalcTorsion(PHI_INDS, :pbc, true)
 PSI_CV = CalcTorsion(PSI_INDS, :pbc, true)
-
 
 N_PHI_STATES = 20
 N_PSI_STATES = 20

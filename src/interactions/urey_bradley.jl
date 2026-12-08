@@ -37,7 +37,6 @@ parameter_prefix(::UreyBradley, inter_type) = "inter_UB_$(inter_type)_"
 parameter_fields(::Type{<:UreyBradley}) =
     ((:kangle, "kangle"), (:θ0, "θ0"), (:kbond, "kbond"), (:r0, "r0"))
 
-
 @inline function force(a::UreyBradley, coords_i, coords_j, coords_k, boundary, args...)
     # In 2D we use then eliminate the cross product
     ba = vector_pad3D(coords_j, coords_i, boundary)

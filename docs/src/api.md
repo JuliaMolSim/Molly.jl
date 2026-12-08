@@ -18,7 +18,7 @@ Order = [:module, :type, :constant, :function, :macro]
 
 ## Exported
 
-These names are available after `using Molly`.
+These names are available after calling `using Molly`.
 
 ```@autodocs
 Modules = [Molly]

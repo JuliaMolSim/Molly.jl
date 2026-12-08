@@ -225,7 +225,7 @@ end
 # Enzyme can differentiate `pairwise_pe_loop` itself, but the reverse of the threaded loop
 # accumulates the cotangent of every coordinate and atom parameter it touches with an atomic
 # operation, since the threads share the shadow arrays, and it keeps a tape entry for every
-# neighbour pair. The atomics contend on the cache lines of the shadows and cost more than
+# neighbor pair. The atomics contend on the cache lines of the shadows and cost more than
 # the derivative arithmetic. Here the reverse pass walks the pairs in the same blocks as the
 # primal, differentiating one block at a time with Enzyme so that the tape of a block stays
 # in cache, and each task accumulates into its own copy of the shadows, which are summed
@@ -530,7 +530,7 @@ end
 @inline dup(x, dx) = Duplicated(x, dx, false)
 @inline dup(x, ::Nothing) = Const(x)
 
-# The neighbour list view used by the primal launchers
+# The neighbor list view used by the primal launchers
 @inline function grad_nbs(neighbors)
     if typeof(neighbors) == Molly.NoNeighborList
         return neighbors

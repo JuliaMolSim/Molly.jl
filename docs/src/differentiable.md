@@ -1,7 +1,7 @@
 # Differentiable simulation with Molly
 
 !!! note
-    There are still rough edges when taking gradients through simulations. Please open an issue if you run into an error.
+    There are still rough edges when taking gradients through simulations, particularly on GPU. Please open an issue if you run into an error.
 
 In the last few years, the deep learning revolution has broadened to include the paradigm of [differentiable programming](https://en.wikipedia.org/wiki/Differentiable_programming).
 The concept of using automatic differentiation (AD) to obtain exact gradients through physical simulations has many interesting applications, including parameterising force fields and training neural networks to describe atomic potentials.
@@ -384,7 +384,7 @@ The plot of these shows that the gradient has the expected sign either side of t
 
 ## Neural network potentials
 
-[Flux](https://fluxml.ai) models can also be incorporated into simulations.
+[Flux.jl](https://fluxml.ai) models can also be incorporated into simulations.
 Here we show a neural network in the force function, though they can also be used in other parts of the simulation.
 This example also shows how gradients for multiple parameters can be obtained, in this case the parameters of the neural network.
 The jump from single to multiple parameters is important because single parameters can be optimised using finite differencing, whereas differentiable simulation is well-placed to optimise many parameters simultaneously.
@@ -535,6 +535,8 @@ Here are some ideas for loss functions suitable for differentiable molecular sim
 - RMSD between atoms and a reference state - this would be suitable for macromolecules.
 - dRMSD, the distance between a distance map and a reference distance map.
 - The radius of gyration of a molecule.
+- The match of NMR observables such as J-couplings to experiment.
+- The match of condensed phase liquid properties like enthalpy of vapourisation to experiment.
 - The flexibility of a set of atoms over the simulation.
 - Supramolecular geometry, for example assembly of molecules into straight fibres.
 - The correlation of different velocities over the simulation.
@@ -548,6 +550,6 @@ Gradients propagate through the values recorded by loggers, so a loss function c
 
 - The magnitude of gradients may be less important than the sign. Consider sampling gradients across different sources of stochasticity, such as starting velocities and conformations.
 - Exploding gradients prove a problem when using the velocity Verlet integrator in the NVE ensemble. This is why the velocity rescaling and Berendsen thermostats were used in the above examples. Langevin dynamics also seems to work. It is likely that the development of suitable simulation strategies and thermostats will be necessary to unlock the potential of differentiable simulation.
-- Forward mode AD holds much promise for differentiable simulation, provided that the number of parameters is small, because the memory requirement is constant in the number of simulation steps. However, if the code runs slower than non-differentiable alternatives then the best approach is likely to use finite differencing with the simulation as a black box. Adjoint sensitivity is another approach to getting gradients which is not yet available in Molly.jl.
+- Forward mode AD holds much promise for differentiable simulation, provided that the number of parameters is small, because the memory requirement is constant in the number of simulation steps. However, if the code runs slower than non-differentiable alternatives then the best approach is likely to use finite differencing with the simulation as a black box. Adjoint sensitivity is another approach to getting gradients which is not available in Molly.jl.
 - [`PME`](@ref) stores mesh buffers that carry gradient information, so it must be passed as `Duplicated` with a `zero` shadow rather than as `Const`. Marking it `Const` silently gives the wrong gradient rather than erroring, which also means that a [`System`](@ref) containing a [`PME`](@ref) interaction should not be passed as `Const`.
 - Second derivatives can be obtained by applying forward mode over reverse mode with `autodiff_deferred`, for example to get the Hessian of the potential energy for normal mode analysis. This currently works when differentiating the interaction energy functions directly but not when going through [`System`](@ref).

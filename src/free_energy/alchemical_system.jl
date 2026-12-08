@@ -943,7 +943,7 @@ function RelativeFESystem(sysA::System, sysB::System, global_λ, mapping, core_m
     Interactions = merge_interactions(Interactions)
 
     # A pair of atoms is excluded, or special, if it is so in either end state
-    #   Have to take information from neighbourfinder, since constraints drop 
+    #   Have to take information from neighbor finder, since constraints drop 
     #   the interaction from the list of interactions.
     map_A(i) = mapping_A[i]
     map_B(i) = (haskey(mapping_B, i) ? mapping_B[i] : mapping_A[env_BA[i]])
@@ -971,7 +971,7 @@ function RelativeFESystem(sysA::System, sysB::System, global_λ, mapping, core_m
     eligible = SparsePairMatrix(n_atoms, excluded_hybrid; listed=false)
     special  = SparsePairMatrix(n_atoms, special_hybrid; listed=true)
 
-    # The neighbour finder of the end states, as `System` setup picks it
+    # The neighbor finder of the end states, as `System` setup picks it
     nf_A = sysA.neighbor_finder
     if isnothing(nf_A)
         # Without a neighbor finder every pair interacts, including the A and B sides

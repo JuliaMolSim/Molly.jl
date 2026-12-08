@@ -1903,7 +1903,6 @@ end
     @test 0.5 < sum(w[1:end÷2]) / sum(w[end÷2+1:end]) < 2
 end
 
-
 @testset "Bias virial" begin
     # The virial of a bias is minus the derivative of its energy with respect to a
     #   homogeneous strain, W = -(dU/dε)ᵀ, here for a molecule split over the boundary

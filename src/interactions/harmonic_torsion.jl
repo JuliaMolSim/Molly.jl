@@ -30,7 +30,6 @@ Base.:+(t1::HarmonicTorsion, t2::HarmonicTorsion) = HarmonicTorsion(k=(t1.k + t2
 parameter_prefix(::HarmonicTorsion, inter_type) = "inter_HT_$(inter_type)_"
 parameter_fields(::Type{<:HarmonicTorsion}) = ((:k, "k"), (:θ0, "θ0"))
 
-
 @inline function force(d::HarmonicTorsion, coords_i, coords_j, coords_k, coords_l,
                        boundary, args...)
     ab, bc, cd, cross_ab_bc, cross_bc_cd, bc_norm, θ = torsion_vectors(

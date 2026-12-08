@@ -26,7 +26,6 @@ Base.:+(a1::CosineAngle, a2::CosineAngle) = CosineAngle(k=(a1.k + a2.k), θ0=(a1
 parameter_prefix(::CosineAngle, inter_type) = "inter_CA_$(inter_type)_"
 parameter_fields(::Type{<:CosineAngle}) = ((:k, "k"), (:θ0, "θ0"))
 
-
 @inline function force(a::CosineAngle, coords_i, coords_j, coords_k, boundary, args...)
     # In 2D we use then eliminate the cross product
     ba = vector_pad3D(coords_j, coords_i, boundary)

@@ -41,7 +41,6 @@ end
 parameter_prefix(::FENEBond, inter_type) = "inter_FB_$(inter_type)_"
 parameter_fields(::Type{<:FENEBond}) = ((:k, "k"), (:r0, "r0"), (:σ, "σ"), (:ϵ, "ϵ"))
 
-
 @inline function force(b::FENEBond, coord_i, coord_j, boundary, args...)
     dr = vector(coord_i, coord_j, boundary)
     r = sqrt(sum(abs2, dr))

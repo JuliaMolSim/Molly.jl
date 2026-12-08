@@ -243,7 +243,6 @@ simulate!(
     replica_parallel=:auto,
 )
 
-
 ##
 jk_solv = Molly.tss_free_energy_uncertainties(tss_state_solv)
 jk_vac  = Molly.tss_free_energy_uncertainties(tss_state_vac)
@@ -314,7 +313,6 @@ axislegend(
 display(fig_fe)
 
 save("$(OUTPUT_PREFIX)_profile.png", fig_fe)
-
 
 ##
 

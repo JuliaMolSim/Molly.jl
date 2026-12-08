@@ -897,7 +897,6 @@ parameter_prefix(::LennardJonesSoftCoreBeutler) = "inter_LJ_"
 parameter_fields(::Type{<:LennardJonesSoftCoreBeutler}) =
     ((:α, "α"), (:weight_special, "weight_14"))
 
-
 function to_lambda_function(inter::LennardJones, ::BeutlerSoftCore; α=0.5, λ_mixing=MinimumMixing(), 
                             scheduler=DefaultLambdaScheduler(), float_type=Float32, args...)
     return LennardJonesSoftCoreBeutler(cutoff=inter.cutoff, α=float_type(α), 
@@ -1140,7 +1139,6 @@ parameter_prefix(::LennardJonesSoftCoreGapsys) = "inter_LJ_"
 parameter_fields(::Type{<:LennardJonesSoftCoreGapsys}) =
     ((:α, "α"), (:weight_special, "weight_14"))
 
-
 function to_lambda_function(inter::LennardJones, ::GapsysSoftCore; α=0.85, λ_mixing=MinimumMixing(), 
                             scheduler=DefaultLambdaScheduler(), float_type=Float32, args...)
     return LennardJonesSoftCoreGapsys(cutoff=inter.cutoff, α=float_type(α), 
@@ -1376,7 +1374,6 @@ end
 parameter_prefix(::AshbaughHatch) = "inter_AH_"
 parameter_fields(::Type{<:AshbaughHatch}) = ((:weight_special, "weight_14"),)
 
-
 @inline function force(inter::AshbaughHatch,
                        dr,
                        atom_i,
@@ -1503,7 +1500,6 @@ end
 parameter_prefix(::LennardJones14, inter_type) = "inter_LJ14_$(inter_type)_"
 parameter_fields(::Type{<:LennardJones14}) =
     ((:σ14_mixed, "σ14"), (:ϵ14_mixed, "ϵ14"), (:weight_14, "weight_14"))
-
 
 @inline function force(inter::LennardJones14, coords_i, coords_l, boundary, args...)
     σ2 = inter.σ14_mixed ^ 2

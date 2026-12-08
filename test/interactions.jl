@@ -400,7 +400,6 @@
         atol=1e-9u"eV",
     )
 
-
     a1 = Atom(charge=1.0, σ=0.3u"nm", ϵ=0.2u"kJ * mol^-1", λ = 1.0)
     a2 = Atom(charge=1.0, σ=0.2u"nm", ϵ=0.1u"kJ * mol^-1", λ = 1.0)
     for inter in (Coulomb(), CoulombSoftCoreBeutler(α=1), CoulombSoftCoreGapsys(α=1, σQ=1u"nm"))

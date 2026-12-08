@@ -88,7 +88,6 @@ parameter_values(inter::PeriodicTorsion) = (inter.phases..., inter.ks...)
     )
 end
 
-
 # The derivative of the energy of one term with respect to the torsion angle
 @inline function periodic_torsion_dEdθ(periodicity, phase, k, θ)
     return -k * periodicity * sin((periodicity * θ) - phase)
@@ -284,7 +283,6 @@ function to_lambda_function_single(interA::Nothing, interB::PeriodicTorsion;
                             phases=tuplejoin(phases_A, phases_B), ks=tuplejoin(ks_A,ks_B), proper=interB.proper, 
                             λ_mixing=λ_mixing, scheduler=scheduler)
 end
-
 
 function update_lambda_function(existing_lambda::PeriodicTorsionλ, interB::PeriodicTorsion)
     # The first half of the terms are the end state A terms

@@ -27,7 +27,6 @@ Base.:+(a1::HarmonicAngle, a2::HarmonicAngle) = HarmonicAngle(k=(a1.k + a2.k), �
 parameter_prefix(::HarmonicAngle, inter_type) = "inter_HA_$(inter_type)_"
 parameter_fields(::Type{<:HarmonicAngle}) = ((:k, "k"), (:θ0, "θ0"))
 
-
 @inline function force(a::HarmonicAngle, coords_i, coords_j, coords_k, boundary, args...)
     # In 2D we use then eliminate the cross product
     ba = vector_pad3D(coords_j, coords_i, boundary)

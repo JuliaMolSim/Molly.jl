@@ -180,7 +180,7 @@ function hremd_free_energies(thermo_states, coords_k, boundaries_k)
     return F_k
 end
 
-# Accepted exchanges for each neighbouring pair of states, divided by the attempts on that pair.
+# Accepted exchanges for each neighboring pair of states, divided by the attempts on that pair.
 # Pairs alternate between exchange cycles, so each pair is attempted every other cycle.
 function pair_acceptance(exchange_logger, K)
     n_cycles = Int(round(HREMD_TIME / EXCHANGE_TIME))
@@ -280,7 +280,7 @@ display(fig_fe)
 save("$(OUTPUT_PREFIX)_profile.png", fig_fe)
 
 ##
-# A pair of neighbouring states that never exchanges splits the ladder in two and
+# A pair of neighboring states that never exchanges splits the ladder in two and
 # invalidates the MBAR estimate
 acc_solv = pair_acceptance(log_solv, N_LAMBDA_STATES)
 acc_vac  = pair_acceptance(log_vac, N_LAMBDA_STATES)

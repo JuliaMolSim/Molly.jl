@@ -2983,7 +2983,7 @@ end
 A generalized simulator for Replica Exchange Molecular Dynamics (REMD).
 
 See [Sugita and Okamoto 1999](https://doi.org/10.1016/S0009-2614(99)01123-9).
-Handles Temperature REMD, Hamiltonian REMD, or multi-dimensional combinations 
+Handles Temperature REMD, Hamiltonian REMD, or multi-dimensional combinations
 automatically based on the definitions in the [`ThermoState`](@ref)s of the [`ReplicaSystem`](@ref).
 Run with [`simulate!`](@ref) or [`Molly.simulate_remd!`](@ref), with exchanges attempted by
 [`Molly.remd_exchange!`](@ref).
@@ -3022,11 +3022,11 @@ function simulate!(sys::ReplicaSystem,
         master_sys = sys.partition.master_sys
         k_B = master_sys.k
         e_unit = master_sys.energy_units
-        
+
         # Extract the raw float value of the Boltzmann constant in internal units
         # If the system does not use units, k_B is already a raw float
         k_B_val = e_unit == NoUnits ? k_B : ustrip(uconvert(e_unit / u"K", k_B))
-        
+
         for k in 1:sys.n_replicas
             # Derive target temperature from internal beta: T = 1 / (k_B * beta)
             T_val = 1 / (k_B_val * sys.betas[k])
@@ -3067,48 +3067,48 @@ function remd_exchange!(sys::ReplicaSystem,
     # Identify the replica m and n assigned to the thermodynamic states i and j, respectively
     m = sys.state_indices[i]
     n = sys.state_indices[j]
-    
+
     # Retrieve inverse temperatures directly from the betas array
     beta_i = sys.betas[i]
     beta_j = sys.betas[j]
-    
+
     # Get last coordinates and boundaries of each thermodynamic states
     coords_m = sys.replica_coords[m]
     coords_n = sys.replica_coords[n]
     bound_m  = sys.replica_boundaries[m]
     bound_n  = sys.replica_boundaries[n]
-    
+
     # Evaluate energies via AlchemicalPartition API
     U_i_xm = evaluate_energy!(sys.partition, coords_m, bound_m, i; force_recompute=false)
     U_j_xm = evaluate_energy!(sys.partition, coords_m, bound_m, j; force_recompute=false)
-    
+
     U_i_xn = evaluate_energy!(sys.partition, coords_n, bound_n, i; force_recompute=false)
     U_j_xn = evaluate_energy!(sys.partition, coords_n, bound_n, j; force_recompute=false)
-    
+
     # Strip units for Metropolis math
     e_unit = sys.partition.master_sys.energy_units
     U_i_xm_val = ustrip(e_unit, U_i_xm)
     U_j_xm_val = ustrip(e_unit, U_j_xm)
     U_j_xn_val = ustrip(e_unit, U_j_xn)
     U_i_xn_val = ustrip(e_unit, U_i_xn)
-    
+
     # Generalized Metropolis Criterion
     delta = beta_j * U_j_xm_val - beta_i * U_i_xm_val + beta_i * U_i_xn_val - beta_j * U_j_xn_val
-    
+
     should_exchange = delta <= 0 || rand(rng) < exp(-delta)
-    
+
     if should_exchange
         # Swap the state assignments pointers
         sys.state_indices[i] = n
         sys.state_indices[j] = m
-        
+
         # Rescale velocities to obey equipartition if the exchange involves a temperature differential
         if beta_i != beta_j
             sys.replica_velocities[m] .*= sqrt(beta_i / beta_j)
             sys.replica_velocities[n] .*= sqrt(beta_j / beta_i)
         end
     end
-    
+
     return delta, should_exchange
 end
 
@@ -3153,7 +3153,7 @@ function check_remd_history_inters(sys::ReplicaSystem)
             sys.state_general_inters)
 end
 
-# Attempt exchanges between neighbouring states, alternating which pairs are tried every cycle
+# Attempt exchanges between neighboring states, alternating which pairs are tried every cycle
 function remd_exchange_sweep!(sys::ReplicaSystem, remd_sim, cycle::Integer,
                               step_n::Integer, run_loggers, n_threads::Integer, rng)
     log_exchanges = run_loggers != false && !isnothing(sys.exchange_logger)
@@ -3459,10 +3459,12 @@ const remd_workers_key = Ref{Any}(nothing)
     end
 
     if n_proc < k
-        @warn("Number of processes ($n_proc) less than the number of replicas ($k), some replicas will not be simulated in parallel, but sequentially")
+        @warn("Number of processes ($n_proc) less than the number of replicas ($k), " *
+              "some replicas will not be simulated in parallel, but sequentially")
     elseif n_proc > k
-        @warn("Number of processes ($n_proc) greater than the number of replicas ($k), some processes will be idle during the simulation, 
-        consider reducing the number of processes to match the number of replicas for more efficient simulation")
+        @warn("Number of processes ($n_proc) greater than the number of replicas ($k), " *
+              "some processes will be idle during the simulation, consider reducing the " *
+              "number of processes to match the number of replicas for more efficient simulation")
     end
     @info "Attaching GPUs to workers"
     @sync for (i, pid) in enumerate(workers())

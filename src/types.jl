@@ -2601,7 +2601,6 @@ end
 
 function update_ase_calc! end
 
-
 # ForwardDiff.jl checks both value and derivative
 # This could be extended to only check the value for Duals
 iszero_value(x) = iszero(x)
@@ -2772,7 +2771,6 @@ end
 The path to the Molly data directory.
 """
 data_dir() = normpath(@__DIR__, "..", "data")
-
 
 """
     force_field_dir()

@@ -23,8 +23,6 @@ Base.zero(c::CMAPTorsion) = zero(typeof(c))
 
 Base.:+(c1::CMAPTorsion, c2::CMAPTorsion) = c1
 
-##### Helper functions for calculation CMAPS #####
-
 function cmap_coefficients(n, mp::Vector{E}) where E
     c = cmap_map_derivatives(n, mp)
     coeff_matrix = Matrix{E}(undef, n*n*4, 4)
@@ -399,7 +397,6 @@ shift_cmap_index(c::CMAPTorsionλ, offset) = CMAPTorsionλ(index=c.index + offse
 function to_lambda_function(inter::CMAPTorsion; λ_mixing=MinimumMixing(), scheduler=DefaultLambdaScheduler())
     return CMAPTorsionλ(index=inter.index, size=inter.size, λ_mixing=λ_mixing, scheduler=scheduler)
 end
-
 
 plain_interaction(inter::CMAPTorsionλ, λ_params) = CMAPTorsion(inter.index, inter.size)
 

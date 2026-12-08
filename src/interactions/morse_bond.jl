@@ -27,7 +27,6 @@ Base.:+(b1::MorseBond, b2::MorseBond) = MorseBond(D=(b1.D + b2.D), a=(b1.a + b2.
 parameter_prefix(::MorseBond, inter_type) = "inter_MB_$(inter_type)_"
 parameter_fields(::Type{<:MorseBond}) = ((:D, "D"), (:a, "a"), (:r0, "r0"))
 
-
 @inline function force(b::MorseBond, coord_i, coord_j, boundary, args...)
     dr = vector(coord_i, coord_j, boundary)
     r = norm(dr)
@@ -84,7 +83,6 @@ Base.zero(b::MorseBondλ) = MorseBondλ(D=zero.(b.D), a=zero.(b.a), r0=zero.(b.r
 Base.:+(b1::MorseBondλ, b2::MorseBondλ) = MorseBondλ(D=(b1.D .+ b2.D), a=(b1.a .+ b2.a),
                                                   r0=(b1.r0 .+ b2.r0), λ_mixing=b1.λ_mixing,
                                                   scheduler=b1.scheduler)
-
 
 function to_lambda_function(inter::MorseBond; λ_mixing=MinimumMixing(), scheduler=DefaultLambdaScheduler())
     return MorseBondλ(D=inter.D, a=inter.a, r0=inter.r0, λ_mixing=λ_mixing, scheduler=scheduler)

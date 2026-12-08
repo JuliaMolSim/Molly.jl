@@ -32,7 +32,6 @@ end
 parameter_prefix(::HarmonicPositionRestraint, inter_type) = "inter_HPR_$(inter_type)_"
 parameter_fields(::Type{<:HarmonicPositionRestraint}) = ((:k, "k"),)
 
-
 @inline function force(pr::HarmonicPositionRestraint, coord_i, boundary, args...)
     ab = vector(coord_i, pr.x0, boundary)
     c = pr.k * norm(ab)

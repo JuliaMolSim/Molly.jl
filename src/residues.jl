@@ -474,7 +474,7 @@ function match_residue_to_template(res::ResidueGraph,
     while !isempty(atomsToOrder)
         if isempty(neighbor_heap)
             # Pick global minimum by candidate count among remaining
-            ## Evianne: "Had to follow more closely the implementation of OpenMM, as atoms that have similar number of neighbours were randomly ordered
+            ## Evianne: "Had to follow more closely the implementation of OpenMM, as atoms that have similar number of neighbors were randomly ordered
             ## causing problems in matching with OpenMM, where in a tie-break the first atom (based on index) is always done first.
             ## for example hydrogens in Arg, if HH12 comes before HH11, OpenMM assigns the first hydrogen in template to HH12 and then second hydrogen to HH11.
             ## In previous implementation, Molly assigned HH12 to be the second and HH11 the first resulting in different ordering in improper torsions.
@@ -492,10 +492,10 @@ function match_residue_to_template(res::ResidueGraph,
             nextAtom = neighbor_heap[1]
             deleteat!(neighbor_heap, 1)
         end
-        
+
         push!(searchOrder, nextAtom)
         delete!(atomsToOrder, nextAtom)
-        
+
         # Push its neighbors
         for nb in res_adj[nextAtom]
             if nb in atomsToOrder && !(nb in neighbor_heap)

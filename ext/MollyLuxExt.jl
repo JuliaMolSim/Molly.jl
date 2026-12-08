@@ -114,11 +114,11 @@ end
 
 # Radial AEV — radial symmetry function G^R, [ANI-1] Eq. (3):
 #   G^R_{η,R_s} = Σ_{j≠i} exp(−η·(R_ij − R_s)²) · f_C(R_ij)
-# One element per (η_R, r_s_R) pair, computed separately per neighbour species (the
+# One element per (η_R, r_s_R) pair, computed separately per neighbor species (the
 # `base` offset selects the species block). ANI-2x uses one η_R and 16 shifts R_s.
 # The 0.25 prefactor follows the TorchANI reference implementation (not in the paper).
 # Writes into G (a pre-allocated view of the AEV matrix row);
-# nbr_coords/nbr_species hold the first n_nbr neighbours.
+# nbr_coords/nbr_species hold the first n_nbr neighbors.
 function radial_aev!(G::AbstractVector{T}, coord_i::SVector{D,T},
                       nbr_coords, nbr_species, n_nbr::Int,
                       η_R, r_s_R, r_c_R::T) where {D,T}
@@ -144,11 +144,11 @@ end
 # Angular AEV — modified angular symmetry function G^A, [ANI-1] Eq. (4):
 #   G^A_{η,ζ,R_s,θ_s} = 2^{1−ζ} · Σ_{j,k≠i} (1 + cos(θ_ijk − θ_s))^ζ
 #                       · exp(−η·((R_ij + R_ik)/2 − R_s)²) · f_C(R_ij) · f_C(R_ik)
-# Sum over unordered pairs of neighbours (j,k). One element per (η_A, r_s_A, θ_s) and
+# Sum over unordered pairs of neighbors (j,k). One element per (η_A, r_s_A, θ_s) and
 # per unordered species pair (the `pair_idx`/`base` offset). prefac0 = 2^{1−ζ},
 # r_avg = (R_ij+R_ik)/2, fc_jk = f_C(R_ij)·f_C(R_ik), theta = θ_ijk.
 # θ is taken as acos(0.95·cosθ): the 0.95 is the TorchANI NaN guard against |cosθ|→1.
-# Phase 1 caches r/f_C/Δr per neighbour; phase 2 loops valid pairs. Writes into G;
+# Phase 1 caches r/f_C/Δr per neighbor; phase 2 loops valid pairs. Writes into G;
 # uses pre-allocated scratch vectors rj_buf, fcj_buf, drj_buf, ok_buf (sized ≥ n_nbr).
 function angular_aev!(G::AbstractVector{T}, coord_i::SVector{D,T},
                        nbr_coords, nbr_species, n_nbr::Int,
@@ -231,9 +231,9 @@ mutable struct AEVBuffers{D, T}
     group_atoms  :: Vector{Vector{Int}}       # group_atoms[s] = atom indices of species s (NN batching)
     group_count  :: Vector{Int}               # group_count[s] = #atoms of species s this call
     # CSR per-atom adjacency built once per call from the passed-in NeighborList:
-    # atom i's neighbours are nbr_idx[nbr_off[i]+1 : nbr_off[i+1]] (half-pairs symmetrised).
+    # atom i's neighbors are nbr_idx[nbr_off[i]+1 : nbr_off[i+1]] (half-pairs symmetrised).
     nbr_off      :: Vector{Int32}             # (n_atoms+1,) CSR offsets
-    nbr_idx      :: Vector{Int32}             # (2·total_pairs,) flattened neighbour indices (grows)
+    nbr_idx      :: Vector{Int32}             # (2·total_pairs,) flattened neighbor indices (grows)
     nbr_cursor   :: Vector{Int32}             # (n_atoms,) scatter cursor scratch
 end
 
@@ -262,7 +262,7 @@ function make_aev_buffers(::Type{T}, ::Val{D}, n_atoms::Int, p, n_species::Int,
         group_atoms,
         zeros(Int, n_species),
         Vector{Int32}(undef, n_atoms + 1),
-        Int32[],                       # nbr_idx grows to 2·total_pairs on first neighbour call
+        Int32[],                       # nbr_idx grows to 2·total_pairs on first neighbor call
         Vector{Int32}(undef, n_atoms),
     )
 end
@@ -293,9 +293,9 @@ function aev_chunk!(buf::AEVBuffers{D,T}, atom_range, sc::AEVScratch{D,T},
         # Build neighbor list into this chunk's private scratch (no push!, no heap alloc).
         n_nbrs = 0
         if !use_nl
-            # No neighbour finder: O(N) all-pairs scan. Use vector() so the displacement
+            # No neighbor finder: O(N) all-pairs scan. Use vector() so the displacement
             # respects the minimum-image convention under periodic boundaries; store the
-            # imaged neighbour position so radial_aev!/angular_aev! (which subtract
+            # imaged neighbor position so radial_aev!/angular_aev! (which subtract
             # coord_i) see the correct separation.
             for j in 1:n_atoms
                 j == atom_i && continue
@@ -655,14 +655,12 @@ end
 # Provides GPU-portable @kernel implementations of the radial/angular AEV so the same
 # code runs on CPU (via KA CPU backend) and CUDA/ROCm/Metal GPUs.
 #
-# BOUNDARY NOTE: these kernels compute neighbour displacements with `Molly.vector(ci,
+# BOUNDARY NOTE: these kernels compute neighbor displacements with `Molly.vector(ci,
 # coords[j], boundary)`, so they apply the minimum-image convention. Both `CubicBoundary`
 # and `TriclinicBoundary` work (the boundary is only ever touched via `vector`). Pass the
 # system boundary via the `boundary` kwarg of compute_aevs_ka/compute_ani_energy_ka; it is
 # unit-stripped and converted to the coord element type. Omitting it (nothing) uses an
 # infinite box, i.e. no minimum image (non-periodic / gas-phase).
-
-
 
 # The smooth cosine cutoff f_C ([ANI-1] Eq. 2) is `Molly.cosine_cutoff` (defined in core
 # Molly, no Lux/HDF5 dependency) — a plain inlineable scalar function, device-compatible,
@@ -689,8 +687,8 @@ convert_boundary_eltype(b::TriclinicBoundary{D, T2, C, A}, ::Type{T}) where {D, 
 # Compute radial + angular AEV for atom `atom_i` from a dense distance table.
 # GPU-portable form of radial_aev! / angular_aev! — same equations:
 #   radial block  = [ANI-1] Eq. (3) G^R,   angular block = [ANI-1] Eq. (4) G^A.
-# Uses the O(N²) all-pairs approach: each thread scans all n_atoms neighbours.
-# For neighbour-list systems: call aev_kernel_nl! instead (see below).
+# Uses the O(N²) all-pairs approach: each thread scans all n_atoms neighbors.
+# For neighbor-list systems: call aev_kernel_nl! instead (see below).
 @kernel inbounds=true function aev_kernel!(
     aevs,               # (n_atoms, aev_len) output matrix
     @Const(coords),     # (n_atoms,) SVector coordinates (Å)
@@ -781,10 +779,10 @@ convert_boundary_eltype(b::TriclinicBoundary{D, T2, C, A}, ::Type{T}) where {D, 
 end
 
 # ============================================================================
-# Neighbour-list kernel — each thread scans only atom_i's neighbours.
+# Neighbor-list kernel — each thread scans only atom_i's neighbors.
 # Turns the all-pairs cost O(N²) radial / O(N³) angular into O(N·k) / O(N·k²),
 # which is what makes large systems (≥1000 atoms) feasible on the GPU. The
-# neighbour list is CSR-style: atom i's neighbours are nbr_idx[nbr_off[i]+1 :
+# neighbor list is CSR-style: atom i's neighbors are nbr_idx[nbr_off[i]+1 :
 # nbr_off[i+1]]. It is built within r_c_max = max(r_c_R, r_c_A); the per-term
 # cutoff checks (r ≥ r_c_R / r_c_A) still select the right shell.
 # ============================================================================
@@ -794,7 +792,7 @@ end
     @Const(species),
     boundary,           # unit-stripped boundary (Cubic/Triclinic) for minimum image
     @Const(nbr_off),    # (n_atoms+1,) CSR offsets
-    @Const(nbr_idx),    # (n_nbr_total,) flattened neighbour atom indices
+    @Const(nbr_idx),    # (n_nbr_total,) flattened neighbor atom indices
     @Const(η_R),
     @Const(r_s_R),
     r_c_R,
@@ -821,7 +819,7 @@ end
     lo      = nbr_off[atom_i] + 1
     hi      = nbr_off[atom_i + 1]
 
-    # --- Radial AEV G^R, [ANI-1] Eq. (3) (over neighbours only) ---
+    # --- Radial AEV G^R, [ANI-1] Eq. (3) (over neighbors only) ---
     for jj in lo:hi
         j  = nbr_idx[jj]
         dr = Molly.vector(ci, coords[j], boundary)
@@ -838,7 +836,7 @@ end
         end
     end
 
-    # --- Angular AEV G^A, [ANI-1] Eq. (4) (over neighbour pairs only) ---
+    # --- Angular AEV G^A, [ANI-1] Eq. (4) (over neighbor pairs only) ---
     for jj in lo:hi
         j   = nbr_idx[jj]
         drj = Molly.vector(ci, coords[j], boundary)
@@ -880,7 +878,7 @@ end
 
 # ============================================================================
 # Write-reduced kernel — ONE WORKGROUP per central atom.
-# The W threads of the group split atom_i's neighbours (radial) and neighbour pairs
+# The W threads of the group split atom_i's neighbors (radial) and neighbor pairs
 # (angular) and accumulate into a shared threadgroup row `acc` (aev_len floats, L passed
 # as Val so it is a compile-time size) via atomic adds; the row is then written to global
 # ONCE. This turns the ~O(nbrs²)·n_ang_per global read-modify-writes per atom of the
@@ -936,7 +934,7 @@ end
         lo      = nbr_off[atom_i] + 1
         hi      = nbr_off[atom_i + 1]
 
-        # Radial — threads stride over neighbours; [ANI-1] Eq. (3).
+        # Radial — threads stride over neighbors; [ANI-1] Eq. (3).
         jj = lo + (lt - 1)
         while jj <= hi
             j  = nbr_idx[jj]
@@ -956,7 +954,7 @@ end
             jj += W
         end
 
-        # Angular — threads stride over the outer neighbour, inner runs to hi; [ANI-1] Eq. (4).
+        # Angular — threads stride over the outer neighbor, inner runs to hi; [ANI-1] Eq. (4).
         jj = lo + (lt - 1)
         while jj <= hi
             j   = nbr_idx[jj]
@@ -1013,7 +1011,7 @@ end
 # ============================================================================
 # Backward (adjoint) AEV kernels — one thread per central atom i. Given the AEV adjoint
 # adj = ∂E/∂G, accumulate ∂E/∂r into `dcoords` (3, n_atoms) via atomic scatter to both
-# endpoints of each neighbour pair. Displacements use vector(...) (minimum image), and the
+# endpoints of each neighbor pair. Displacements use vector(...) (minimum image), and the
 # derivatives d/dr of f_C, the Gaussians and the angular term are analytic. Force = -∂E/∂r.
 # ============================================================================
 
@@ -1074,7 +1072,7 @@ end
     end
 end
 
-# Backward angular kernel. The angular term of atom i for neighbour pair (j,k) is
+# Backward angular kernel. The angular term of atom i for neighbor pair (j,k) is
 #   T = 2^(1-ζ)·f_C(r_ij)·f_C(r_ik)·exp(-η((r_avg-r_s)²))·(1+cos(θ-θ_s))^ζ,  [ANI-1] Eq. (4)
 # a function of the displacements drj = r_j-r_i, drk = r_k-r_i only through r_avg=(rj+rk)/2,
 # fc_jk = f_C(rj)f_C(rk) and θ = acos(0.95·cosθ). We accumulate ∂E/∂r into all three atoms by
@@ -1191,10 +1189,10 @@ end
 end
 
 # Write-reduced backward angular kernel: ONE WORKGROUP per central atom, the W threads striding
-# over the outer neighbour `jj` (each doing the full inner `kk` loop) exactly like the forward
+# over the outer neighbor `jj` (each doing the full inner `kk` loop) exactly like the forward
 # `aev_kernel_wg!`. The per-pair derivative body is identical to `aev_backward_angular!` and all
 # force contributions (to i, j, k) are already global `@atomic` scatters, so no shared memory or
-# barrier is needed. This spreads each atom's O(neighbours²·bins) derivative work across the group
+# barrier is needed. This spreads each atom's O(neighbors²·bins) derivative work across the group
 # instead of a single thread, which is the backward-pass analogue of the forward write-reduction.
 @kernel inbounds=true function aev_backward_angular_wg!(
     dcoords, @Const(adj), @Const(coords), @Const(species), boundary,
@@ -1297,7 +1295,7 @@ end
 
 # Convert a Molly NeighborList (flat half-pairs (i,j,special)) into a host CSR
 # (offsets, symmetrised indices). This is the production path: it *consumes the
-# neighbours produced by the system's neighbour finder* (CellListMapNeighborFinder on
+# neighbors produced by the system's neighbor finder* (CellListMapNeighborFinder on
 # CPU, DistanceNeighborFinder on GPU) rather than building its own list. `neighbors.list`
 # may be device-resident (GPU finder) — `Molly.from_device` brings the pairs to the host for the
 # O(total_pairs) counting sort; offsets/indices are then uploaded to the compute backend.
@@ -1311,7 +1309,7 @@ function nl_to_csr(neighbors, n_atoms::Int)
     return off, idx
 end
 
-# Count each atom's degree: every pair (i,j) adds one neighbour to both i and j.
+# Count each atom's degree: every pair (i,j) adds one neighbor to both i and j.
 @kernel inbounds=true function csr_degree_kernel!(deg, @Const(pairs))
     n = @index(Global, Linear)
     if n <= length(pairs)
@@ -1321,8 +1319,8 @@ end
     end
 end
 
-# Scatter neighbours into the CSR `idx` array. `cur[a]` starts at atom a's offset; the atomic
-# add returns the (new) running position, so each of atom a's neighbours lands in a distinct slot
+# Scatter neighbors into the CSR `idx` array. `cur[a]` starts at atom a's offset; the atomic
+# add returns the (new) running position, so each of atom a's neighbors lands in a distinct slot
 # within [off[a]+1, off[a+1]]. Order within an atom is nondeterministic, which is fine — the AEV
 # radial sum and angular pair loop are order-independent.
 @kernel inbounds=true function csr_scatter_kernel!(idx, cur, @Const(pairs))
@@ -1383,10 +1381,10 @@ function csr_device_arrays(neighbors, n_atoms, coords, r_c_max, bdy, ka_backend)
     end
 end
 
-# Build a CSR neighbour list (offsets, indices) within `r_c_max` on the host, using the
+# Build a CSR neighbor list (offsets, indices) within `r_c_max` on the host, using the
 # minimum-image distance so it is correct under periodic boundaries. O(N²) scan —
 # benchmarking fallback only (`neighbors=:auto`); production code should pass the system's
-# NeighborList so Molly's neighbour finders drive the neighbour search.
+# NeighborList so Molly's neighbor finders drive the neighbor search.
 function build_neighbor_csr(coords::AbstractVector{SVector{D,T}}, r_c_max::T, boundary) where {D,T}
     coords = coords isa Array ? coords : Array(coords)   # this O(N²) host build can't index a GPU array
     n   = length(coords)
@@ -1484,7 +1482,7 @@ function Molly.compute_aevs_ka(
     ka_backend = isnothing(backend) ? KernelAbstractions.get_backend(coords) : backend
     # The write-reduced kernel (one workgroup per atom, shared-row @atomic accumulation) is far
     # faster on GPU — 2-23x over one-thread-per-atom on an RTX 5080 (22.7x at 1k, 2.3x at 16k),
-    # since it spreads each atom's O(neighbours²) angular work across the group. On the KA CPU
+    # since it spreads each atom's O(neighbors²) angular work across the group. On the KA CPU
     # backend the plain one-thread kernel wins, so :auto picks per backend (override with a Bool).
     wr = write_reduce === :auto ? !(ka_backend isa KernelAbstractions.CPU) : write_reduce
     aevs = KernelAbstractions.zeros(ka_backend, T, n_atoms, aev_len)
@@ -1512,8 +1510,8 @@ function Molly.compute_aevs_ka(
             ndrange = n_atoms,
         )
     else
-        # Obtain CSR neighbour arrays on the compute backend (device-built on GPU, host on CPU).
-        #   NeighborList  → consume the finder's neighbours (production path)
+        # Obtain CSR neighbor arrays on the compute backend (device-built on GPU, host on CPU).
+        #   NeighborList  → consume the finder's neighbors (production path)
         #   :auto         → O(N²) host build from coords (benchmarking fallback)
         #   (off, idx)    → caller-supplied CSR (may already be device-resident)
         off_d, idx_d = csr_device_arrays(neighbors, n_atoms, coords, max(r_c_R, r_c_A), bdy, ka_backend)
@@ -1728,7 +1726,7 @@ function aev_vjp_ka(adj, coords::AbstractVector{SVector{D,T}}, species, p, n_spe
     end
 
     if which === :angular || which === :both
-        # GPU: write-reduced (workgroup per atom) — spreads each atom's O(neighbours²) derivative
+        # GPU: write-reduced (workgroup per atom) — spreads each atom's O(neighbors²) derivative
         # work across the group, the backward analogue of the forward wg AEV. CPU: one thread/atom.
         if ka_backend isa KernelAbstractions.CPU
             ang! = aev_backward_angular!(ka_backend, 256)
@@ -1755,7 +1753,7 @@ function Molly.compute_ani_forces_ka(coords::AbstractVector{SVector{D,T}}, speci
         n_species::Int; backend=nothing, neighbors=nothing, boundary=nothing,
         n_threads::Integer=Threads.nthreads()) where {D,T}
     ka_backend = isnothing(backend) ? KernelAbstractions.get_backend(coords) : backend
-    # Build the CSR neighbour list once and share it between the forward AEV and the backward VJP.
+    # Build the CSR neighbor list once and share it between the forward AEV and the backward VJP.
     # On GPU it is built on-device (no host counting sort); on CPU, host-side. `nothing` keeps the
     # all-pairs forward + `:auto` backward behaviour; a tuple passes straight through. The shared
     # device arrays are reused directly by both stages (no re-upload).

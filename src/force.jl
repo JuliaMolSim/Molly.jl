@@ -506,7 +506,7 @@ end
 #=
     BuffersGPU
 
-Mutable struct holding GPU-resident buffers and state for pairwise force and 
+Mutable struct holding GPU-resident buffers and state for pairwise force and
 energy calculations.
 
 # Fields
@@ -594,7 +594,7 @@ mutable struct BuffersGPU{F, P, V, VN, VS, KT, PT, C, M, IT, ITT, ITD, NIT, OIT,
     constraint_velocities_buffer::Base.RefValue{Any}
     constraint_preview_coords_buffer::Base.RefValue{Any}
     constraint_preview_velocities_buffer::Base.RefValue{Any}
-    unwrapped_coords::Base.RefValue{Any} 
+    unwrapped_coords::Base.RefValue{Any}
     validity::BufferValidity
     box_mins::C
     box_maxs::C

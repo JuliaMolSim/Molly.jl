@@ -10,7 +10,7 @@ A paper involving more contributors with further details on the software will be
 
 ## Relevant papers
 
-Other papers that use, contribute to or are compatible with Molly are listed below:
+Other papers that use, contribute to or are compatible with Molly up to ~2026 are listed below:
 
 - Martínez L. CellListMap.jl: Efficient and customizable cell list implementation for calculation of pairwise particle properties within a cutoff, [Comput Phys Commun](https://doi.org/10.1016/j.cpc.2022.108452) 279, 108452 (2022)
 - Witt WC et al. ACEpotentials.jl: A Julia implementation of the atomic cluster expansion, [J Chem Phys](https://doi.org/10.1063/5.0158783) 159, 164101 (2023)

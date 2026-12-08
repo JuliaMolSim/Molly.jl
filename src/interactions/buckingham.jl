@@ -58,7 +58,6 @@ end
 parameter_prefix(::Buckingham) = "inter_BU_"
 parameter_fields(::Type{<:Buckingham}) = ((:weight_special, "weight_14"),)
 
-
 @inline function force(inter::Buckingham,
                        dr,
                        atom_i,

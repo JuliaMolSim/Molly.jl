@@ -495,7 +495,7 @@ end
 end
 
 # ============================================================================
-# Test 16: KA neighbour-list AEV kernel matches the all-pairs kernel and the
+# Test 16: KA neighbor-list AEV kernel matches the all-pairs kernel and the
 #          scalar CPU path on a multi-element system. Runs on the KA CPU backend
 #          (no GPU needed); the same kernel runs on Metal/CUDA/ROCm.
 # ============================================================================
@@ -526,7 +526,7 @@ end
     ref      = Molly.compute_aevs(coords, species, nothing, bdy, p, n_sp)
     coords32 = [SVector{3,Float32}(c) for c in coords]   # Metal is Float32-only
 
-    # All-pairs and neighbour-list KA kernels must match the scalar CPU path on every
+    # All-pairs and neighbor-list KA kernels must match the scalar CPU path on every
     # backend — CPU and each GPU in array_list_metal (kernels can diverge on GPU). Float32 coords
     # so the same test runs on Metal; the tolerance absorbs the Float32-vs-Float64 difference.
     for AT in array_list_metal
@@ -610,7 +610,7 @@ end
 # ============================================================================
 # Test 18: KA kernels apply the minimum-image convention via Molly.vector, for both
 #          CubicBoundary and TriclinicBoundary. Two water molecules are placed near
-#          opposite faces of a small periodic box so they are neighbours only through
+#          opposite faces of a small periodic box so they are neighbors only through
 #          the boundary. The KA kernels (CPU backend) must match the CPU compute_aevs
 #          (which already uses vector), and the boundary must change the AEV vs an
 #          infinite box. Runs on the KA CPU backend; the same kernels run on Metal/CUDA.

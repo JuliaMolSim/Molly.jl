@@ -719,7 +719,7 @@ function unwrap_molecules(coords::AbstractVector{<:SVector{D}}, boundary, topolo
     #
     # For each cluster:
     # 1. Anchor the seed atom in the primary box.
-    # 2. Reconstruct bonded neighbours using nearest-image fractional offsets.
+    # 2. Reconstruct bonded neighbors using nearest-image fractional offsets.
     # 3. Translate the entire cluster by a lattice vector so that COG falls inside box.
     u = similar(f) # Dimensionless
     visited = falses(N)

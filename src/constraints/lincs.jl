@@ -1553,7 +1553,6 @@ function accumulate_lincs_velocity_virial!(data::LincsData, ws::LincsWorkspace,
         accumulate_constraint_virial!(context.buffers, contribution, context)
     end
 
-
     return context
 end
 

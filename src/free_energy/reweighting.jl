@@ -226,7 +226,6 @@ function total_effective_samples(acc::OnlinePMFAccumulator{N, T}) where {N, T}
     return zero(T)
 end
 
-
 #     max_weight_fraction(acc::OnlinePMFAccumulator)
 
 # Return the largest normalized single-sample weight per occupied PMF bin.

@@ -86,7 +86,6 @@ parameter_prefix(::DoubleExponential) = "inter_DEXP_"
 parameter_fields(::Type{<:DoubleExponential}) =
     ((:α, "alpha"), (:β, "beta"), (:weight_special, "weight_14"))
 
-
 const two_power_sixth = 2 ^ (1 / 6)
 
 @inline function force(
@@ -264,7 +263,6 @@ end
 parameter_prefix(::DoubleExponentialSoftCore) = "inter_DEXP_"
 parameter_fields(::Type{<:DoubleExponentialSoftCore}) =
     ((:α, "alpha"), (:β, "beta"), (:weight_special, "weight_14"))
-
 
 # The double exponential has one soft core, so the soft core chosen for Lennard-Jones does not
 #   apply to it

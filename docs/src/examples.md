@@ -517,11 +517,10 @@ There is [an example](https://acesuit.github.io/ACEmd.jl/stable/molly) of using 
 ## ANI neural network potentials
 
 [`ANIPotential`](@ref) is a native Julia implementation of the [ANI-2x](https://doi.org/10.1021/acs.jctc.0c00121) neural network potential (H, C, N, O, S, F, Cl), with no Python runtime dependency.
-It becomes available when [Lux.jl](https://github.com/LuxDL/Lux.jl) and [HDF5.jl](https://github.com/JuliaIO/HDF5.jl) are loaded. Both energy and forces work with just those two packages; forces use an analytic backward pass built on [KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl) (a core Molly dependency), which runs on CPU or GPU.
-The weights (`ani2x.h5`) are distributed as a lazily-downloaded artifact; [`Molly.ani2x_data_dir`](@ref) returns its location (downloading it on first use).
+It becomes available when [Lux.jl](https://github.com/LuxDL/Lux.jl) and [HDF5.jl](https://github.com/JuliaIO/HDF5.jl) are loaded.
 ```julia
 using Molly
-using Lux, HDF5 # required to construct and run an ANIPotential (energy and forces)
+using Lux, HDF5
 
 pot = ANIPotential(joinpath(Molly.ani2x_data_dir(), "ani2x.h5"))
 
@@ -540,7 +539,8 @@ sys = System(
 potential_energy(sys)
 forces(sys)
 ```
-For larger or periodic systems, attach a neighbor finder so the AEV uses the minimum-image convention and only the passed-in neighbors. When all pairs are eligible, only the number of atoms needs to be given:
+For larger or periodic systems, attach a neighbor finder.
+When all pairs are eligible, only the number of atoms needs to be given:
 ```julia
 neighbor_finder = DistanceNeighborFinder(
     n_atoms     = length(sys),
@@ -548,14 +548,14 @@ neighbor_finder = DistanceNeighborFinder(
 )
 sys = System(sys; neighbor_finder=neighbor_finder)
 ```
-([`CellListMapNeighborFinder`](@ref) works too.)
-An NVE trajectory can be written to a DCD file with a [`TrajectoryWriter`](@ref):
+[`CellListMapNeighborFinder`](@ref) works too.
+A trajectory can be run and written to a DCD file with a [`TrajectoryWriter`](@ref):
 ```julia
 sys = System(sys; loggers=(writer=TrajectoryWriter(10, "water_ani.dcd"),))
 random_velocities!(sys, 300.0u"K")
 simulate!(sys, VelocityVerlet(dt=0.5u"fs"), 1000)
 ```
-The same energy and forces run on the GPU: put the system's device arrays on a GPU array type (`CuArray` for CUDA, `MtlArray` for Metal, `ROCArray` for ROCm) and the KernelAbstractions kernels run on that device.
+If the system is on the GPU, calculation will be done there:
 ```julia
 using CUDA
 sys_gpu = System(sys; atoms=CuArray(sys.atoms), coords=CuArray(sys.coords),
@@ -1308,7 +1308,7 @@ simulate!(sys, simulator, 200_000)
 
 ## Constrained dynamics
 
-Molly supports the SHAKE and RATTLE constraint algorithms.
+Molly supports various constraint algorithms, see [Constraints](@ref).
 The code below shows an example where molecules of hydrogen are randomly placed in a box and constrained during a simulation.
 ```julia
 using Molly

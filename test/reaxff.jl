@@ -158,7 +158,6 @@
         end
     end
 
-
     for array_type in array_list
         device = array_type === Array ? "CPU" : "GPU"
 

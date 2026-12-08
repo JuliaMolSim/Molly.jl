@@ -470,7 +470,6 @@ function add_hill!(mem::GridHills{<:Any, <:Any, <:Any, <:NTuple{N, Any}}, cv_val
     return nothing
 end
 
-
 """
     AbstractTempering
 
@@ -1082,7 +1081,6 @@ end
 # For check_bias_finite, which also keeps non-finite values from being deposited
 bias_description(md::Metadynamics) =
     "Metadynamics with CVs $(join(nameof.(typeof.(md.memory.cvs)), ", "))"
-
 
 # Host copies of the system made once per call: the coordinates each CV is evaluated on
 #   (unwrapped for correction=:pbc, as stored for :wrap), the atoms and the velocities

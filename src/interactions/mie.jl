@@ -69,7 +69,6 @@ end
 parameter_prefix(::Mie) = "inter_MIE_"
 parameter_fields(::Type{<:Mie}) = ((:weight_special, "weight_14"),)
 
-
 @inline function force(inter::Mie,
                        dr,
                        atom_i,

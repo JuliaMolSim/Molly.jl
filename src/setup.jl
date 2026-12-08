@@ -359,11 +359,11 @@ function resolve_proper_torsion(ff::MolecularForceField, t1::AbstractString, t2:
 end
 
 function resolve_improper_torsion(ff::MolecularForceField, t1::AbstractString, t2::AbstractString,
-                                  t3::AbstractString, t4::AbstractString, indexes, atom_type_of, 
+                                  t3::AbstractString, t4::AbstractString, indexes, atom_type_of,
                                   resnum_of, template_id_of, element_of)
     # Resolver scans all 6 permutations internally and caches the winner
-    p = find_improper_match(t1, t2, t3, t4, indexes, atom_type_of, resnum_of, template_id_of, 
-                            element_of; resolver=ff.torsion_resolver, 
+    p = find_improper_match(t1, t2, t3, t4, indexes, atom_type_of, resnum_of, template_id_of,
+                            element_of; resolver=ff.torsion_resolver,
                             type_to_class=ff.type_to_class, atom_types=ff.atom_types)
     if isnothing(p)
         return nothing
@@ -507,7 +507,7 @@ Each residue is matched to a residue template of the force field, and a
 - `dist_cutoff=1.0u"nm"`: cutoff distance for the non-bonded interactions.
 - `dist_buffer=nothing`: distance added to `dist_cutoff` when calculating
     neighbor lists. When `neighbor_finder_auto_update=true` this only affects
-    performance and is chosen based on the neighbour finder type, when that is
+    performance and is chosen based on the neighbor finder type, when that is
     `false` this needs to be selected to avoid atoms crossing the buffer distance
     and defaults to 0.2u"nm".
 - `constraints=:none`: which constraints to apply during the simulation, options
@@ -1067,7 +1067,7 @@ function System(coord_file::AbstractString,
         if hit == :miss
             # Signature was not found
             # Resolve improper params and oriented key (central first)
-            hit = resolve_improper_torsion(force_field, t1, t2, t3, t4, (c,j,k,l), 
+            hit = resolve_improper_torsion(force_field, t1, t2, t3, t4, (c,j,k,l),
                              atom_type_of, resnum_of, template_id_of, element_of)
             if hit == nothing
                 continue
@@ -1076,7 +1076,7 @@ function System(coord_file::AbstractString,
             end
             perm, ridx = hit
             r = force_field.torsion_resolver.rules[ridx]
-            tt = force_field.torsion_resolver.rules[ridx].params               
+            tt = force_field.torsion_resolver.rules[ridx].params
             isnothing(tt) && continue
             tt isa HarmonicTorsionType && continue
 
@@ -1145,7 +1145,7 @@ function System(coord_file::AbstractString,
         if hit == :miss
             # Signature was not found
             # Resolve improper params and oriented key (central first)
-            hit = resolve_improper_torsion(force_field, t1, t2, t3, t4, (c,j,k,l), 
+            hit = resolve_improper_torsion(force_field, t1, t2, t3, t4, (c,j,k,l),
                              atom_type_of, resnum_of, template_id_of, element_of)
             if hit == nothing
                 continue
@@ -1153,7 +1153,7 @@ function System(coord_file::AbstractString,
                 error("Can't match torsion, but something wrong in implementation")
             end
             perm, ridx = hit
-            tt = force_field.torsion_resolver.rules[ridx].params               
+            tt = force_field.torsion_resolver.rules[ridx].params
             isnothing(tt) && continue
             tt isa PeriodicTorsionType && continue
 

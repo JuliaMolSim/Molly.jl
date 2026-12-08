@@ -13,7 +13,7 @@ Various environmental variables can be set to modify the tests:
 - `GPUGRADTESTS` determines whether to run the GPU gradient tests if a GPU is available, defaults to `GPUTESTS`.
 - `DEVICE` determines which GPU to run the GPU tests on, default `DEVICE=0`.
 The CI run does not carry out all tests - for example the GPU tests are not run - and this is reflected in the code coverage.
-Running the test file locally gives higher coverage.
+Running the test file locally and across different GPU backends gives higher coverage.
 
 ## Periodic boundary conditions
 
@@ -67,6 +67,7 @@ function Molly.find_neighbors(sys,
 end
 ```
 To use your custom neighbor finder, give it as the `neighbor_finder` argument when creating the [`System`](@ref).
+In general, defining new neighbor finders should not be required.
 
 ## Exception types
 
@@ -93,16 +94,16 @@ The `benchmark` directory contains some benchmarks for the package.
 
 ### Functional form
 
-The ReaxFF implementation in Molly closely follows the 2008 ReaxFF functional form ([Chenoweth et al. 2008](https://doi.org/10.1021/jp709896w)), and has both CPU and GPU support. 
+The ReaxFF implementation in Molly closely follows the 2008 ReaxFF functional form ([Chenoweth et al. 2008](https://doi.org/10.1021/jp709896w)), and has both CPU and GPU support.
 The main differences of this code compared with the original paper functional forms are summarized below.
 
 In the following, ``c`` denotes `bo_cutoff`, and variables marked with a prime denote uncorrected bond orders.
 
 **Uncorrected σ bond order (Eq. (2)).** The original SI writes ``BO'^\sigma = \exp[p_{\mathrm{bo1}}(r / r_o^\sigma)^{p_{\mathrm{bo2}}}]``.
-This code applies a cutoff adjustment: ``BO'^\sigma = (1 + c)\exp[p_{\mathrm{bo1}}(r / r_o^\sigma)^{p_{\mathrm{bo2}}}] - c``, which likely comes from the original ReaxFF Fortran code (see [discussion](https://matsci.org/t/about-reaxff-implementation/46591/3)). 
-The likely motivation for this is to ensure the total bond order goes to zero as a pair approaches the threshold of appearing on the bonded list.  
+This code applies a cutoff adjustment: ``BO'^\sigma = (1 + c)\exp[p_{\mathrm{bo1}}(r / r_o^\sigma)^{p_{\mathrm{bo2}}}] - c``, which likely comes from the original ReaxFF Fortran code (see [discussion](https://matsci.org/t/about-reaxff-implementation/46591/3)).
+The likely motivation for this is to ensure the total bond order goes to zero as a pair approaches the threshold of appearing on the bonded list.
 
-**Bond-order correction (Eq. (4a)).** The SI corrects the uncorrected σ bond order using ``BO^\sigma = BO'^\sigma \cdot f_1 \cdot f_4 \cdot f_5``, and corrects uncorrected π and ππ bond orders using ``f_1^2 \cdot f_4 \cdot f_5``. 
+**Bond-order correction (Eq. (4a)).** The SI corrects the uncorrected σ bond order using ``BO^\sigma = BO'^\sigma \cdot f_1 \cdot f_4 \cdot f_5``, and corrects uncorrected π and ππ bond orders using ``f_1^2 \cdot f_4 \cdot f_5``.
 It then sums these corrected components to obtain the total corrected bond order.
 This code corrects the total uncorrected bond order using ``BO = BO' \cdot f_1 \cdot f_4 \cdot f_5``, corrects uncorrected π and ππ bond orders using ``f_1^2 \cdot f_4 \cdot f_5``, and then obtains corrected σ bond order as ``BO^\sigma = BO - BO^\pi - BO^{\pi\pi}``.
 This form is used in [Aktulga et al. (2012)](https://doi.org/10.1137/100808599) (Eq. (2.3)).
@@ -133,7 +134,7 @@ This assumes the corresponding parameters in the force field file do not need ne
 
 **Hydrogen-bond roles:** Hydrogen bonding uses the atom type `H`, with donor and acceptor types inferred from the hydrogen-bond parameter block. The atomic `p_hbond` flag is ignored.
 
-**Polarization energy:** This code uses the conversion factor `332.06371 / 14.4 ≈ 23.05998`, consistent with its Coulomb and EEM constants, instead of the legacy value of `23.02`. This changes the polarization contribution by approximately 0.174%, and the corresponding reference value in the tests is rescaled accordingly. 
+**Polarization energy:** This code uses the conversion factor `332.06371 / 14.4 ≈ 23.05998`, consistent with its Coulomb and EEM constants, instead of the legacy value of `23.02`. This changes the polarization contribution by approximately 0.174%, and the corresponding reference value in the tests is rescaled accordingly.
 
 ### Furman-Wales smoothness correction
 
@@ -162,7 +163,7 @@ The distance interval deliberately restricts this taper to the outer 10% of the 
 This differs from the description in the Furman paper, which states that a ``0.9R`` width is used.
 
 The implementation also tapers the activation of the C–O triple-bond correction, which is not performed in the original paper.
-Its energy is multiplied by an ascending taper over the corrected total bond order interval ``[0.9, 1.0]``, replacing the abrupt activation at ``BO = 1``. 
+Its energy is multiplied by an ascending taper over the corrected total bond order interval ``[0.9, 1.0]``, replacing the abrupt activation at ``BO = 1``.
 The taper is exactly one above ``BO = 1``, so the existing functional form is retained there.
 
 The SBO-to-SBO2 mapping uses an increasing quintic tapering function with the interval specified in Figure 1(c) of [Furman and Wales 2020](https://doi.org/10.1063/5.0013906).

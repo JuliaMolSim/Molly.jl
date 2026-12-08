@@ -51,7 +51,7 @@ function setup_benchmark_system(n_atoms;
     atoms = [Atom(index=i, mass=atom_mass, charge=T(0.0), σ=σ, ϵ=ϵ) for i in 1:n_atoms]
 
     pairwise_inters = (LennardJones(cutoff=DistanceCutoff(r_cut)),)
-    
+
     sys_gpu = System(
         atoms=AT(atoms),
         coords=AT(coords),
@@ -68,7 +68,7 @@ function setup_benchmark_system(n_atoms;
         force_units=u"kJ * mol^-1 * nm^-1",
         energy_units=u"kJ * mol^-1",
     )
-    
+
     return sys_gpu
 end
 
@@ -147,7 +147,7 @@ function run_benchmark()
         println("USING $(blocks_y) blocks")
         buffers_f = Molly.init_buffers!(sys, n_threads)
         buffers_e = Molly.init_buffers!(sys, n_threads, true)
-        
+
         fs = Molly.zero_forces(sys)
         Molly.forces!(fs, sys, nothing, 0, buffers_f, Val(false))
         potential_energy(sys, nothing, 0, buffers_e)

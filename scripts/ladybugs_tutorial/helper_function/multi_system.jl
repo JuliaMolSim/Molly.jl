@@ -50,24 +50,24 @@ function redundant_terms(sys, unique, soft, ligand, host_lists)
     unique = Set(unique)
     held = setdiff(unique, soft)
     # Molly stores a Urey-Bradley term as a bond, the angles tell which atoms are really bonded
-    neighbours = Dict{Int, Set{Int}}()
+    neighbors = Dict{Int, Set{Int}}()
     for il in host_lists(sys)
         eltype(il.inters) <: HarmonicAngle || continue
         for (i, j, k) in zip(il.is, il.js, il.ks), (a, b) in ((i, j), (j, i), (j, k), (k, j))
-            push!(get!(neighbours, Int(a), Set{Int}()), Int(b))
+            push!(get!(neighbors, Int(a), Set{Int}()), Int(b))
         end
     end
     # The kept angle of a unique atom goes to a core atom if there is one, else to the environment
     anchor = Dict{Int, Int}()
-    for x in held, a in get(neighbours, x, ())
+    for x in held, a in get(neighbors, x, ())
         a in unique && continue
-        others = [b for b in neighbours[a] if !(b in unique)]
+        others = [b for b in neighbors[a] if !(b in unique)]
         isempty(others) || (anchor[x] = argmin(b -> (!(b in ligand), b), others))
     end
     return function (inter, inds)
         if inter isa HarmonicBond
             i, j = Int.(inds)
-            return !(j in get(neighbours, i, ())) && ((i in unique) != (j in unique))
+            return !(j in get(neighbors, i, ())) && ((i in unique) != (j in unique))
         elseif inter isa HarmonicAngle
             i, j, k = Int.(inds)
             j in unique && return false
@@ -283,7 +283,7 @@ function MultiFESystem(systems, global_λs, mapping, core_map;
     Interactions = Molly.merge_interactions(Interactions)
 
     # A pair of atoms is excluded, or special, if it is so in any of the systems
-    #   Have to take information from neighbourfinder, since constraints drop
+    #   Have to take information from neighbor finder, since constraints drop
     #   the interaction from the list of interactions.
     n_atoms = length(Coords)
     eligible = trues(n_atoms, n_atoms)
@@ -312,7 +312,7 @@ function MultiFESystem(systems, global_λs, mapping, core_map;
         end
     end
 
-    # The neighbour finder of the end states, as `System` setup picks it: the type is compared with
+    # The neighbor finder of the end states, as `System` setup picks it: the type is compared with
     #   `isa`, since the finders are parametric; `nothing` is no finder (as Molly's alchemical_system.jl)
     nf_A = sysA.neighbor_finder
     if isnothing(nf_A)

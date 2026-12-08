@@ -1,7 +1,7 @@
 """
 Main module for Molly.jl - molecular simulation in Julia.
 
-See https://juliamolsim.github.io/Molly.jl/stable for documentation.
+See [the documentation](https://juliamolsim.github.io/Molly.jl/stable) for more information.
 """
 module Molly
 

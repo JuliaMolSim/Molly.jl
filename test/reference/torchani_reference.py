@@ -32,10 +32,8 @@ HARTREE_TO_EV = 27.211396132  # CODATA 2018
 ELEMENTS = ["H", "C", "N", "O", "S", "F", "Cl"]
 ATOMIC_NUMS = {"H": 1, "C": 6, "N": 7, "O": 8, "S": 16, "F": 9, "Cl": 17}
 
-
 def get_model():
     return torchani.models.ANI2x(periodic_table_index=True)
-
 
 def compute_aev_vectors(model, atomic_nums_list, positions_list):
     """
@@ -53,7 +51,6 @@ def compute_aev_vectors(model, atomic_nums_list, positions_list):
     # Step 2: compute AEVs with model-indexed species
     _, aevs = model.aev_computer(converted)   # shape (1, n_atoms, 1008)
     return aevs[0].detach().numpy()           # (n_atoms, 1008)
-
 
 # -------------------------------------------------------------------------
 # N₂ dimer reference
@@ -108,7 +105,6 @@ def n2_dimer_reference(model):
     print(f"  AEV shape: {aev_np.shape}  (saved to n2_aevs.json)")
     return data
 
-
 # -------------------------------------------------------------------------
 # 6mrr protein reference
 # -------------------------------------------------------------------------
@@ -162,7 +158,6 @@ def protein_reference(model, pdb_path="data/6mrr_equil.pdb"):
     print(f"  E = {energy_ha:.6f} Ha = {energy_ev:.6f} eV")
     print(f"  F[0] = {forces_ev[0].tolist()} eV/Å  (saved {n_atoms} atoms)")
     return data
-
 
 # -------------------------------------------------------------------------
 # Export weights + AEV params to HDF5 for the Julia ANIPotential loader
@@ -228,7 +223,6 @@ def export_weights_h5(model, output="data/ani_reference/ani2x.h5"):
 
     print(f"  Saved to {output}")
 
-
 # -------------------------------------------------------------------------
 # H₂O water molecule reference (multi-element: O + 2H)
 # -------------------------------------------------------------------------
@@ -292,7 +286,6 @@ def water_reference(model):
     print(f"  AEV shape: {aev_np.shape}  (saved to water_aevs.json)")
     return data
 
-
 # -------------------------------------------------------------------------
 # Print AEV parameter summary
 # -------------------------------------------------------------------------
@@ -321,7 +314,6 @@ def print_aev_summary(model):
     print(f"\n  Radial AEV:  {n_sp} species × {n_etaR} η_R = {n_rad}")
     print(f"  Angular AEV: {n_pairs} pairs × {n_shfA} ShfA × {n_etaA} EtaA × {n_shfZ} ShfZ = {n_ang}")
     print(f"  Total:       {n_rad + n_ang}")
-
 
 # -------------------------------------------------------------------------
 
@@ -384,7 +376,6 @@ def timing_benchmark(model, device="cpu", sizes=(500, 1000, 2000), samples=20,
         json.dump(results, f, indent=2)
     print(f"  wrote {out}")
     return results
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate TorchANI reference data")

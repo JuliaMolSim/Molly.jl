@@ -10,6 +10,9 @@ To run a simulation you create a [`System`](@ref) object and call [`simulate!`](
 The different components of the system and simulation can be used as defined by the package, or you can define your own versions.
 An important principle of the package is that your custom components, particularly force and potential energy functions, should be easy to define and just as performant as the built-in versions.
 
+There are two general approaches to setting up a simulation: explicitly defining everything, or reading in a structure and force field file.
+We start with the first, see [Simulating a protein](@ref) for the second.
+
 ## Simulation basics
 
 Let's look at the simulation of a fluid acting under the [Lennard-Jones](https://en.wikipedia.org/wiki/Lennard-Jones_potential) potential to start with.
@@ -160,6 +163,7 @@ Sometimes setting `n_threads` higher than the number of available threads can im
 
 The values stored by the loggers can be accessed using [`values`](@ref), e.g. `values(sys.loggers.coords)`.
 An animation of the stored coordinates can be saved by using [`visualize`](@ref), which is available when [GLMakie.jl](https://github.com/JuliaPlots/Makie.jl) is imported.
+Better visualisation can be gained from other software using a saved trajectory file.
 ```julia
 using GLMakie
 visualize(sys.loggers.coords, boundary, "sim_lj.mp4")
@@ -175,15 +179,15 @@ System(ab_sys; force_units=u"kJ/Å", energy_units=u"kJ")
 
 To run simulations on the GPU you will need to have a GPU available and then load the appropriate package:
 
-| Hardware available | Necessary package | Array type |
-| ------------------ | ----------------- | ---------- |
-| Parallel CPU       | none              | `Array`    |
-| NVIDIA GPU         | CUDA              | `CuArray`  |
-| AMD GPU            | AMDGPU            | `ROCArray` |
-| Intel GPU          | oneAPI            | `oneArray` |
-| Apple Silicon      | Metal             | `MtlArray` |
+| Hardware available | Necessary package                               | Array type |
+| :----------------- | :---------------------------------------------- | :--------- |
+| Multithreaded CPU  | -                                               | `Array`    |
+| NVIDIA GPU         | [CUDA](https://github.com/JuliaGPU/CUDA.jl)     | `CuArray`  |
+| AMD GPU            | [AMDGPU](https://github.com/JuliaGPU/AMDGPU.jl) | `ROCArray` |
+| Intel GPU          | [oneAPI](https://github.com/JuliaGPU/oneAPI.jl) | `oneArray` |
+| Apple Silicon      | [Metal](https://github.com/JuliaGPU/Metal.jl)   | `MtlArray` |
 
-Modern GPUs can run simulations of over 100,000 atoms, [as seen in the examples](@ref "Testing GPU memory limits").
+Modern GPUs can run simulations of many millions of atoms, [as seen in the examples](@ref "Testing GPU memory limits").
 Metal/Apple Silicon devices can only run with 32 bit precision, so be sure to use `Float32` in this case.
 The GPU code of Molly is written with [KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl), so the same kernels run on all of these backends, though backends other than CUDA are less well-tested with Molly.
 The tiled neighbor finder [`GPUNeighborFinder`](@ref) is used by default when setting up a system from a file on GPUs that support its kernels.
@@ -349,7 +353,7 @@ visualize(
 ## Simulating a protein
 
 The recommended way to run a macromolecular simulation is to read in a force field in [OpenMM XML format](https://docs.openmm.org/latest/userguide/application/06_creating_ffs.html) to a [`MolecularForceField`](@ref) and then read in a coordinate file in a format [supported by Chemfiles.jl](https://chemfiles.org/chemfiles/latest/formats.html).
-Files for common force fields can be found at [OpenMM](https://github.com/openmm/openmm) and [OpenMM force fields](https://github.com/openmm/openmmforcefields).
+Files for common force fields can be found at [OpenMM](https://github.com/openmm/openmm) and [OpenMM force fields](https://github.com/openmm/openmmforcefields), with a number available in Molly.
 This sets up a system in the same data structures as above and that is simulated in the same way.
 Here we carry out an energy minimization, simulate with a Langevin integrator in the NPT ensemble and use a [`TrajectoryWriter`](@ref) to write the trajectory as a DCD file (or another file format, by changing the file extension).
 ```julia
@@ -401,6 +405,7 @@ If your simulation contains other types of molecules, you must provide the topol
     * Make sure there are no missing residues or heavy atoms. Tools such as [MODELLER](https://salilab.org/modeller) and [SCWRL4](http://dunbrack.fccc.edu/lab/scwrl) can fix these issues.
     * Make sure that the naming in your structure file is either supported by your custom renaming convention, or does not use names that deviate widely from the conventional residue namings.
     * Make sure your structure file provides explicit chemical elements per particle or that at least the chemical element is easily inferable from the atom names, as a fundamental part of template matching for force field parameter assignment involves comparing the molecular formulas of the residues and potential templates. For example, atom names "C" and "C2" will be guessed as carbon but "CA" would not due to ambiguity with calcium.
+    * If you are using virtual sites they need to be present in the structure file to allow residue template matching.
 
     Some PDB files that read in fine can be found [here](https://github.com/JuliaMolSim/Molly.jl/tree/master/data/openmm_refs).
 
@@ -418,10 +423,11 @@ The floating point type can be set with `float_type`.
 A `boundary` given as a keyword argument is not converted to this type, so on GPU, where `Float32` is the default, give it in `Float32`, e.g. `boundary=CubicBoundary(10.0f0u"nm")`.
 Certain quantities such as the [`potential_energy`](@ref) and the [`virial`](@ref) are accumulated using a higher precision type, as are the large constant terms of [`Ewald`](@ref) and [`PME`](@ref) summation.
 This can be set with `float_type_high` but should generally be left as the default `Float64`.
+
 The nonbonded method can be selected using the `nonbonded_method` keyword argument to [`System`](@ref).
 This can can be an instance of [`SetupCoulombReactionField`](@ref) (reaction field method), [`SetupPME`](@ref) (particle mesh Ewald summation), [`SetupEwald`](@ref) (Ewald summation, slow), [`SetupCoulomb`](@ref) or a cutoff like [`DistanceCutoff`](@ref) (short range only).
-Setting `exclusion_correction=true` also applies the reaction field to the excluded and special pairs and to each atom with itself, using the [`CoulombReactionFieldExclusion`](@ref) specific interaction.
-For a system set up without files, [`Molly.reaction_field_exclusions`](@ref) gives this list of interactions.
+By default the Lennard-Jones potential has a hard cutoff set at `dist_cutoff`, but this can be changed by passing a cutoff to `lj_cutoff`.
+
 To run with constraints, use the `constraints` (`:none`, `:hbonds`, `:allbonds` or `:hangles`) and `rigid_water` keyword arguments.
 By default (`constraint_algorithm=SetupSETTLE()`), rigid water is constrained with [`SETTLE`](@ref) and the other constraints with [`LINCS`](@ref), as in GROMACS and OpenMM.
 The algorithm for the other constraints can be changed with for example `SetupSETTLE(constraint_algorithm=SetupSHAKE_RATTLE())`, and giving [`SetupLINCS`](@ref) or [`SetupSHAKE_RATTLE`](@ref) directly uses that algorithm for every constraint including rigid water.
@@ -432,7 +438,7 @@ Hydrogen mass repartitioning can be used by setting for example `hydrogen_mass=2
 
 You can use an implicit solvent method by giving the `implicit_solvent` keyword argument.
 The options are instances of [`SetupImplicitSolventOBC`](@ref) and [`SetupImplicitSolventGBN2`](@ref), corresponding to the Onufriev-Bashford-Case GBSA model and the GB-Neck2 model.
-Other options detailed in the docstring for [`System`](@ref) include overriding the boundary dimensions in the file (`boundary`) and modifying the non-bonded interaction and neighbor list cutoff distances (`dist_cutoff` and `dist_buffer`).
+Other options detailed in the docstring for [`System`](@ref) include overriding the boundary dimensions in the file (`boundary`) and modifying the neighbor list buffer distance (`dist_buffer`).
 The `strictness` keyword argument determines behavior when encountering possible problems and can be set to `:error` or `:nowarn` rather than the default `:warn`.
 It can be set globally with the `MOLLY_STRICTNESS` environmental variable.
 
@@ -500,12 +506,12 @@ water_sdf  = System(joinpath(Molly.data_dir(), "water_formats", "water.sdf" ), f
 
 `ReaxFF` is a reactive empirical force-field that allows the description of chemical bonding and reactive events without expensive quantum chemical calculations. ([van Duin et al. 2001](https://doi.org/10.1021/jp004368u)).
 
-The reactive description is enabled through a continuous bond order formalism, where bond orders are calculated from interatomic distances and then corrected based on each atom's local coordination environment. 
-A fixed bonding topology is therefore not required. 
+The reactive description is enabled through a continuous bond order formalism, where bond orders are calculated from interatomic distances and then corrected based on each atom's local coordination environment.
+A fixed bonding topology is therefore not required.
 Partial charges for all atoms are also updated each MD step using a dynamic charge equilibration scheme, allowing the charge distribution to respond to changes in geometry as bonds form and break.
 
-Force-field parameters are assigned by chemical element and their combinations. 
-Parameters sets are generally developed for particular chemical applications, so careful selection of a force-field file is important for the environments and reactions you intend to simulate. 
+Force-field parameters are assigned by chemical element and their combinations.
+Parameters sets are generally developed for particular chemical applications, so careful selection of a force-field file is important for the environments and reactions you intend to simulate.
 A selection of literature ReaxFF force-fields is provided in the
 [ReaxFF force-field directory](https://github.com/JuliaMolSim/Molly.jl/tree/master/data/force_fields/ReaxFF).
 
@@ -513,15 +519,15 @@ For implementation notes, see [ReaxFF implementation details](@ref).
 
 ### Simulating methane combustion
 
-This section introduces the setup of ReaxFF MD simulations in Molly by adapting the procedure for high-temperature oxidation of methane in the canonical ensemble (NVT) as described in [Chenoweth et al. (2008)](https://doi.org/10.1021/jp709896w). 
-This involves simulating one methane molecule in a box with 100 oxygen molecules using periodic boundary conditions, starting with low-temperature equilibration at 100 K and high-temperature equilibration at 2500 K, followed by 1 ns of production NVT simulation at 2500 K. 
+This section introduces the setup of ReaxFF MD simulations in Molly by adapting the procedure for high-temperature oxidation of methane in the canonical ensemble (NVT) as described in [Chenoweth et al. (2008)](https://doi.org/10.1021/jp709896w).
+This involves simulating one methane molecule in a box with 100 oxygen molecules using periodic boundary conditions, starting with low-temperature equilibration at 100 K and high-temperature equilibration at 2500 K, followed by 1 ns of production NVT simulation at 2500 K.
 This example walks through selecting a ReaxFF force-field file, constructing a Molly system compatible with ReaxFF simulation, minimizing the initial structure, controlling the temperature, and recording a reactive trajectory.
 
 #### Computational setup
 
-We first load Molly and CUDA and locate the bundled ReaxFF data, containing literature force-field files and example systems. 
-Setting `array_type = CuArray` selects GPU execution; use `Array` for CPU execution. 
-If running on CPU, the CUDA import can be omitted. 
+We first load Molly and CUDA and locate the bundled ReaxFF data, containing literature force-field files and example systems.
+Setting `array_type = CuArray` selects GPU execution; use `Array` for CPU execution.
+If running on CPU, the CUDA import can be omitted.
 We use `Float64` to set internal ReaxFF calculations to double-precision, which is highly recommended as single-precision arithmetic can lead to significant energy drifts in long NVE simulations (see discussion in [Senftle et al. (2016)](https://doi.org/10.1038/npjcompumats.2015.11)).
 
 ```julia
@@ -534,8 +540,8 @@ array_type = CuArray
 
 #### Load the force field
 
-We construct a `ReaxFF` interaction using the Chenoweth C/H/O parameter set for hydrocarbon oxidation. 
-ReaxFF force fields in general are trained for highly specific applications, and should not be assumed to be transferable to other systems outside of their parameterization domain, even if they contain the same elements. 
+We construct a `ReaxFF` interaction using the Chenoweth C/H/O parameter set for hydrocarbon oxidation.
+ReaxFF force fields in general are trained for highly specific applications, and should not be assumed to be transferable to other systems outside of their parameterization domain, even if they contain the same elements.
 The force-field must contain parameters for every element that will be present in the simulated system.
 
 The `force_field_file` argument selects the parameter file, while `float_type` and `array_type` carry over our precision and CPU/GPU choices.
@@ -550,16 +556,16 @@ reaxff = ReaxFF(
 
 #### Construct the system
 
-The methane + oxygen system is loaded from the supplied PDB file. 
-In principle any structure file that is supported by Chemfiles can be loaded, but they must contain element information for every atom since ReaxFF requires atomic coordinates and elements. 
+The methane + oxygen system is loaded from the supplied PDB file.
+In principle any structure file that is supported by Chemfiles can be loaded, but they must contain element information for every atom since ReaxFF requires atomic coordinates and elements.
 In our case, the PDB file must contain valid element names in the column `Element symbol` (columns 77-78).
 
-A periodic cubic box with side length 2.5 nm is chosen to give a reasonable system density. 
+A periodic cubic box with side length 2.5 nm is chosen to give a reasonable system density.
 Molly sets up the charge equilibration and ReaxFF interactions using the selected force field by constructing a general interactions tuple with [`ElectronegativityEqualizationMethod`](@ref) and ReaxFF interactions attached.
 
 `eem_float_type` selects the numerical precision of the EEM solver (Float64 highly recommended), while `eem_tolerance` controls its convergence tolerance (typically 1e-6 is used).
 
-The loggers record total energy and write trajectory frames every 100 steps. 
+The loggers record total energy and write trajectory frames every 100 steps.
 These loggers run during minimization, equilibration, and production.
 
 ```julia
@@ -579,7 +585,7 @@ sys = System(
 
 #### Minimize the initial structure
 
-Before starting dynamics, we relax the initial structure using energy minimization via steepest-descent. 
+Before starting dynamics, we relax the initial structure using energy minimization via steepest-descent.
 Setting `run_loggers=true` includes the minimization energies and trajectory frames in the recorded output.
 
 ```julia
@@ -589,10 +595,10 @@ simulate!(sys, minimizer; run_loggers=true)
 
 #### Equilibrate at low temperature
 
-Atomic velocities are initialized from the Maxwell–Boltzmann distribution at a temperature of 100 K, followed by 10 ps of molecular dynamics using velocity Verlet and a Berendsen thermostat. 
+Atomic velocities are initialized from the Maxwell–Boltzmann distribution at a temperature of 100 K, followed by 10 ps of molecular dynamics using velocity Verlet and a Berendsen thermostat.
 We note that the Berendsen thermostat does not generate the correct canonical distribution, but we use it following the procedure in the paper.
 
-The timestep, `dt=0.1u"fs"`, used in ReaxFF is typically small, with simulations reported in literature using the range 0.1 - 0.25 fs. 
+The timestep, `dt=0.1u"fs"`, used in ReaxFF is typically small, with simulations reported in literature using the range 0.1 - 0.25 fs.
 We select the coupling time, `0.1u"ps"`, of the thermostat to match the settings in the Chenoweth et al. paper.
 
 ```julia
@@ -610,7 +616,7 @@ simulate!(sys, simulator, 100_000)      # 10 ps
 
 #### Heat to the reaction temperature
 
-We raise the thermostat target to 2500 K and equilibrate for 100 ps, retaining a timestep of 0.1 fs and thermostat coupling of 0.1 ps. 
+We raise the thermostat target to 2500 K and equilibrate for 100 ps, retaining a timestep of 0.1 fs and thermostat coupling of 0.1 ps.
 Although Chenoweth et al. turned off C–O and H–O bond parameters during this equilibration section to prevent reactions, this example keeps the full force field active, so reactions can occur during equilibration.
 
 ```julia
@@ -625,7 +631,7 @@ simulate!(sys, simulator, 1_000_000)    # 100 ps
 
 #### Run production dynamics
 
-We run production MD at 2500 K for 1 ns with the same 0.1 fs timestep. 
+We run production MD at 2500 K for 1 ns with the same 0.1 fs timestep.
 The thermostat coupling is increased to 0.5 ps to match the paper’s production settings, weakening the temperature coupling.
 
 ```julia
@@ -639,8 +645,8 @@ simulate!(sys, simulator, 10_000_000)   # 1 ns
 
 #### Inspect the output
 
-The trajectory is written to `methane_oxidation_ReaxFF_NVT.dcd` in the working directory. 
-The 100-step logging interval corresponds to saving a frame every 10 fs. 
+The trajectory is written to `methane_oxidation_ReaxFF_NVT.dcd` in the working directory.
+The 100-step logging interval corresponds to saving a frame every 10 fs.
 The trajectory and energy histories also include minimization, equilibration, and production.
 
 The recorded total energies can be accessed through the system’s logger:
@@ -653,7 +659,7 @@ energies = values(sys.loggers.total_energy)
 
 This example simulates solvated ubiquitin (PDB ID: 1UBQ) in the isothermal-isobaric ensemble (NPT) using the Monti et al. `ProtReaxFF` force-field ([Monti et al. 2013](https://doi.org/10.1039/C3CP51931G)).
 
-It runs on a NVIDIA GPU at 300 K and 1 bar, using a Nosé–Hoover thermostat and an isotropic Monte Carlo barostat. 
+It runs on a NVIDIA GPU at 300 K and 1 bar, using a Nosé–Hoover thermostat and an isotropic Monte Carlo barostat.
 Since ReaxFF does not currently implement the virial, the Monte Carlo barostat is required for pressure coupling.
 In addition, when using the Monte Carlo barostat without a neighbor finder buffer distance, which is the default for ReaxFF, the `trial_find_neighbors` field must be set to `true` in order to refresh the neighbors when a trial attempt changes the atomic coordinates.
 With a buffer distance given by `dist_buffer`, the neighbor finder rebuilds the list only when needed, including for trial attempts.
@@ -710,8 +716,8 @@ simulate!(sys, simulator, 4_000_000)    # 1 ns
 
 ### Furman and Wales smoothness correction
 
-ReaxFF uses several cutoffs in its functional forms for bond-orders and distances to limit the number of interactions that require evaluating, therefore saving computation. 
-However, abrupt truncation at these various cutoffs introduces discontinuities in the potential energy and forces, which can result in poor energy conservation and other issues. 
+ReaxFF uses several cutoffs in its functional forms for bond-orders and distances to limit the number of interactions that require evaluating, therefore saving computation.
+However, abrupt truncation at these various cutoffs introduces discontinuities in the potential energy and forces, which can result in poor energy conservation and other issues.
 This implementation provides an optional flag to turn on the smoothness correction based on [Furman and Wales (2019)](https://doi.org/10.1021/acs.jpclett.9b02810) and [Furman and Wales 2020](https://doi.org/10.1063/5.0013906). This includes seventh-order polynomial tapering functions applied to bond orders and selected bonded energy contributions near their cutoffs, smooth lone-pair and SBO-to-SBO2 functions, and a cubic torsion bending factor.
 
 Enable the correction by setting `smoothness_correction=true` when constructing the `ReaxFF` interaction, before creating the `System`. The default is `false`.
@@ -732,7 +738,7 @@ More details about the implementation of this correction can be found in the [Fu
 
 Molly has the [`ReplicaSystem`](@ref) struct and simulators such as [`ReplicaExchangeMD`](@ref) to carry out replica exchange molecular dynamics (REMD).
 On CPU these are run in parallel by dividing up the number of available threads.
-On GPU each device is driven by its own worker process from Distributed.jl, so add one worker per GPU with `addprocs` and load Molly and the GPU package on the workers with `@everywhere` before calling [`simulate!`](@ref).
+On GPU each device is driven by its own worker process from [Distributed.jl](https://github.com/JuliaLang/Distributed.jl), so add one worker per GPU with `addprocs` and load Molly and the GPU package on the workers with `@everywhere` before calling [`simulate!`](@ref).
 All visible devices are used by default, and the `gpu_devices` keyword argument selects others, e.g. `gpu_devices=collect(CUDA.devices())[1:1]` with one worker.
 Windowed TSS ([`TSSState`](@ref) and [`TSSSimulation`](@ref)) uses the same arrangement, dealing the replicas of a cycle out between the workers; see the [Free energy calculation](@ref) section.
 For example, to run temperature REMD on a protein with 4 replicas and attempt exchanges every 2.5 ps:
@@ -1101,7 +1107,7 @@ The available general interactions are:
 - [`MullerBrown`](@ref)
 - [`ASECalculator`](@ref)
 
-In addition there are lambda-scaled variants for many of the above interactions (`λ` or `Scaled` suffixes).
+In addition there are lambda-scaled variants for many of the above interactions (`λ` or `Scaled` suffixes), which are public but not exported.
 Some interactions combine instances of the above.
 For example, particle mesh Ewald summation uses the [`CoulombEwald`](@ref) pairwise interaction, the [`EwaldExclusion`](@ref) specific interaction and the [`PME`](@ref) general interaction, allowing the short range terms to use the neighbors.
 Similarly, the reaction field with `exclusion_correction` uses the [`CoulombReactionField`](@ref) pairwise interaction and the [`CoulombReactionFieldExclusion`](@ref) specific interaction for the excluded pairs and the self terms.
@@ -1427,7 +1433,7 @@ The following built-in interactions (and their lambda-scaled variants) can use a
 - [`DoubleExponential`](@ref)
 - [`Gravity`](@ref)
 In addition, [`CoulombReactionField`](@ref), [`CoulombEwald`](@ref) and the implicit solvent and Ewald general interactions have a `dist_cutoff` argument for a cutoff distance.
-Cutoffs combine well with neighbor finders, provided that the cutoff distance is less than the neighbor distance (see [Neighbor finders](@ref) for more).
+Cutoffs combine well with neighbor finders, provided that the cutoff distance is not greater than the neighbor distance (see [Neighbor finders](@ref) for more).
 
 To define a custom cutoff, you should first decide whether it has one cutoff point (the force/potential energy is modified up to the cutoff distance) or two (the force/potential energy is modified between an activation distance and the cutoff distance).
 Then, create a struct that subtypes [`Molly.AbstractCutoff`](@ref) and cutoff functions:
@@ -1530,19 +1536,22 @@ The third argument to [`simulate!`](@ref) can be an `Integer` number of steps or
 
 The statistical ensemble that is sampled depends on the simulator and on any [Coupling](@ref) that is applied:
 
-| Ensemble                         | Conserved quantities                   | How to sample it                                                                                                                                                                                                                                                                                   |
-| :------------------------------- | :------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| NVE, microcanonical              | Number of atoms, volume, energy        | [`VelocityVerlet`](@ref), [`Verlet`](@ref), [`StormerVerlet`](@ref) or [`MTSIntegrator`](@ref) with no coupling, or [`LangevinSplitting`](@ref) with a splitting containing no **O** steps                                                                                                         |
-| NVT, canonical                   | Number of atoms, volume, temperature   | A stochastic thermostatted integrator such as [`Langevin`](@ref), [`LangevinSplitting`](@ref), [`OverdampedLangevin`](@ref), [`MTSLangevinIntegrator`](@ref), [`DPDVelocityVerlet`](@ref) or [`MetropolisMonteCarlo`](@ref); [`NoseHoover`](@ref); or one of the NVE integrators with a thermostat |
-| NPT, isothermal-isobaric         | Number of atoms, pressure, temperature | One of the NVT options that accepts `coupling`, with a barostat such as [`MonteCarloBarostat`](@ref) or [`CRescaleBarostat`](@ref) added alongside a thermostat                                                                                                                                    |
+| Ensemble                         | Conserved quantities                   | How to sample it                                                                                                                                                                                                                                                                                                                                                               |
+| :------------------------------- | :------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| NVE, microcanonical              | Number of atoms, volume, energy        | [`VelocityVerlet`](@ref), [`Verlet`](@ref), [`StormerVerlet`](@ref) or [`MTSIntegrator`](@ref) with no coupling, or [`LangevinSplitting`](@ref) with a splitting containing no **O** steps                                                                                                                                                                                     |
+| NVT, canonical                   | Number of atoms, volume, temperature   | A stochastic thermostatted integrator such as [`Langevin`](@ref), [`LangevinSplitting`](@ref), [`OverdampedLangevin`](@ref), [`MTSLangevinIntegrator`](@ref), [`DPDVelocityVerlet`](@ref) or [`MetropolisMonteCarlo`](@ref); [`NoseHoover`](@ref); or one of the NVE integrators with a thermostat such as [`AndersenThermostat`](@ref) or [`VelocityRescaleThermostat`](@ref) |
+| NPT, isothermal-isobaric         | Number of atoms, pressure, temperature | One of the NVT options that accepts `coupling`, with a barostat such as [`MonteCarloBarostat`](@ref) or [`CRescaleBarostat`](@ref) added alongside a thermostat                                                                                                                                                                                                                |
 
 The available thermostats and barostats are listed under [Coupling](@ref).
 Not every coupler samples the corresponding ensemble correctly, for example the [`BerendsenThermostat`](@ref) and [`BerendsenBarostat`](@ref) do not, so read the docstrings before using them.
 
 Common options when calling [`simulate!`](@ref) with these simulators include:
+- `run_loggers` to decide whether to run the loggers, see [Loggers](@ref).
 - `show_progress` to decide whether to show a progress bar for the simulation. This is `true` by default in the REPL/IJulia/Pluto, otherwise `false`, and can be set globally with the environmental variable `MOLLY_SHOW_PROGRESS`.
 - `shortcut` to provide a struct that has a [`Molly.shortcut_sim`](@ref) method defined, checking at the end of each step when to stop the simulation early.
 - `init_step` to specify the step number before the first step is taken, useful for time-dependent potentials. Default `0`.
+- `check_nans` to check each step for NaN values and give useful errors, by default `true` on CPU and `false` on GPU for performance reasons.
+- `rng` to set the random seed, see [Randomness](@ref).
 
 The [`LangevinSplitting`](@ref) simulator can be used to define a variety of integrators such as velocity Verlet (splitting `"BAB"`), the Langevin implementation in [`Langevin`](@ref) (`"BAOA"`), and symplectic Euler integrators (`"AB"` and `"BA"`).
 
@@ -1706,8 +1715,7 @@ VelocityVerlet(dt=0.001u"ps", coupling=(thermostat, barostat))
 
 The appropriate coupling to use will depend on the situation.
 For example, the [`Langevin`](@ref) simulator controls temperature so does not require a thermostat.
-The [`MonteCarloBarostat`](@ref) for controlling pressure assumes a constant temperature but does not actively control the temperature.
-It should be used alongside a temperature coupling method such as the [`Langevin`](@ref) simulator or the [`AndersenThermostat`](@ref) coupling.
+The [`MonteCarloBarostat`](@ref) for controlling pressure assumes a constant temperature but does not actively control the temperature; it should be used alongside a temperature coupling method such as the [`Langevin`](@ref) simulator or the [`AndersenThermostat`](@ref) coupling.
 In general, something should be implemented as a coupling method if it can be applied "on top of" a standard simulator, but should be its own simulator if it requires a change to the integration scheme or what is integrated (e.g. [`NoseHoover`](@ref)).
 
 To define your own coupling method, first define the `struct`:
@@ -1719,7 +1727,8 @@ end
 Then, define the function that implements the coupling every time step:
 ```julia
 function Molly.apply_coupling!(sys, buffers, coupling::MyCoupler, sim, neighbors, step_n;
-                               n_threads=Threads.nthreads(), rng=Random.default_rng(), kwargs...)
+                               n_threads=Threads.nthreads(), rng=Random.default_rng(),
+                               kwargs...)
     # Do something to the simulation, e.g. scale the velocities
     # Return whether the coupling has invalidated the currently stored forces,
     #   for example by changing the coordinates
@@ -1869,6 +1878,8 @@ my_logger = GeneralObservableLogger(my_observable, T, n_steps)
 ```
 where `T = typeof(observation)` is the type of the return value for `my_observable`.
 [`AverageObservableLogger`](@ref) is similar but records a running average rather than storing observations.
+
+### Time correlation logger
 
 The [`TimeCorrelationLogger`](@ref) logger can be used to compute correlation functions of the form
 ```math
@@ -2162,7 +2173,7 @@ The available neighbor finders are:
 - [`DistanceNeighborFinder`](@ref)
 - [`TreeNeighborFinder`](@ref)
 
-The recommended neighbor finder is [`CellListMapNeighborFinder`](@ref) on CPU, [`GPUNeighborFinder`](@ref) on GPUs that support its tiled kernels, see [GPU acceleration](@ref), and [`GPUCellListNeighborFinder`](@ref) on other GPUs, falling back to [`DistanceNeighborFinder`](@ref) there when the box is too small for a cell list.
+The recommended neighbor finder is [`CellListMapNeighborFinder`](@ref) on CPU, [`GPUNeighborFinder`](@ref) on GPUs that support its tiled kernels (see [GPU acceleration](@ref)), and [`GPUCellListNeighborFinder`](@ref) on other GPUs, falling back to [`DistanceNeighborFinder`](@ref) when the box is too small for a cell list.
 
 The [`find_neighbors`](@ref) function returns an object that can be indexed into, and all pairs can be extracted with [`neighbor_pairs`](@ref):
 ```julia
@@ -2310,7 +2321,7 @@ Some functions require `Random.default_rng()` for thread safety, and will error 
 
 Here is a checklist to ensure that you are getting the optimal performance from your simulations:
 - On CPU, you should tune the `n_threads` argument to [`simulate!`](@ref). If running on a single thread, it should be `1`. Otherwise you should try various values, including larger than the number of threads available to Julia (which balances the load appropriately). Make sure to start Julia with as many threads as possible using `-t`. Generally, `Float32` is not much faster than `Float64` on CPU so `Float64` is the default float type.
-- On GPU, using `Float32` will give vastly better performance and is the default float type. You can try changing the number of threads for each kernel as described in the [GPU acceleration](@ref) section, but the defaults are generally suitable for modern hardware. Multiple simulations can be run on different GPUs using `device!`. It is not currently possible to split one simulation onto multiple devices.
+- On GPU, using `Float32` will give vastly better performance and is the default float type. Make sure that all quantities given during setup are in `Float32` to avoid conversion slowdown. You can try changing the number of threads for each kernel as described in the [GPU acceleration](@ref) section, but the defaults are generally suitable for modern hardware. Multiple simulations can be run on different GPUs using `device!`. It is not currently possible to split one simulation onto multiple devices.
 - If you run a simulation on the GPU with [`GPUNeighborFinder`](@ref), the [`optimize_tile_launch_config!`](@ref) function can be used to automatically test several launch parameters for its tiled kernels and select the most performant ones. This is done automatically when setting a system up from a file.
 - Run a short [`simulate!`](@ref) call once to ensure JIT compilation. You can run it on `deepcopy(sys)` if you don't want to affect `sys`, though beware of side effects like writing out trajectory files and consider using `run_loggers=false`.
 - Make sure all arrays, such as coordinates and velocities, are concretely typed.
@@ -2320,7 +2331,7 @@ Here is a checklist to ensure that you are getting the optimal performance from 
 
 There are many reasons that setting up and running a simulation can go wrong:
 - Errors in parameterising a system with a force field are often due to discrepancies between the residues found in the structure and those found in the force field file. See the [OpenMM FAQ](https://github.com/openmm/openmm/wiki/Frequently-Asked-Questions#template) for more.
-- `NaN`s can arise in simulations, usually due to the system "blowing up" after encountering a massive force. Reasons for a massive force include errors in assigning force field parameters, a time step that is too large, incorrectly set boundaries and a lack of energy minimisation. You can try writing out the trajectory every step or reproducing exactly the same simulation (see [Randomness](@ref)) to find the issue. See the [OpenMM FAQ](https://github.com/openmm/openmm/wiki/Frequently-Asked-Questions#nan) for more. Note that the actual error thrown could appear after the point where the problem originated. For example, errors about constraint convergence could indicate earlier problems with the coordinates.
+- `NaN`s can arise in simulations, usually due to the system "blowing up" after encountering a massive force. Reasons for a massive force include errors in assigning force field parameters, a time step that is too large, incorrectly set boundaries and a lack of energy minimisation. The `check_nans` option to [`simulate!`](@ref) gives more useful error messages here. You can try writing out the trajectory every step or reproducing exactly the same simulation (see [Randomness](@ref)) to find the issue. See the [OpenMM FAQ](https://github.com/openmm/openmm/wiki/Frequently-Asked-Questions#nan) for more. Note that the actual error thrown could appear after the point where the problem originated. For example, errors about constraint convergence could indicate earlier problems with the coordinates.
 - GPU memory can be exceeded. In this case, make sure you are running with `Float32` and the GPU does not have other processes running. If you still run out of memory, the system may be too large. Molly does not currently support splitting a simulation over multiple GPUs.
 - Adding an interaction causes a huge slowdown. You may have introduced a type instability or be allocating memory in the inner force/potential energy calls. See the [Julia performance tips](https://docs.julialang.org/en/v1/manual/performance-tips) for more. Make sure to avoid hidden [type promotions](https://docs.julialang.org/en/v1/manual/conversion-and-promotion/#Promotion), for example `1 / 2` is a `Float64` which will promote `Float32`s it interacts with. You can use `T(1 / 2)` to avoid this, where `T` is a function type parameter.
 - All array types must be on the same device. For example, if the coordinates are a `CuArray` then the atoms also need to be a `CuArray`. This is checked during setup.

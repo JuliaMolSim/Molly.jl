@@ -23,7 +23,6 @@ end
 
 Base.show(io::IO, ::MIME"text/plain", stats::AWHStats) = show(io, stats)
 
-
 @doc raw"""
     AWHState(thermo_states::AbstractArray{<:ThermoState};
              <keyword arguments>)
@@ -577,7 +576,6 @@ function simulate!(awh_sim::AWHSimulation{T},
         awh_sim.current_step += awh_sim.n_md_steps
         awh_sim.initial_log_pending = false
         sync_awh_state_from_sim!(awh_sim)
-
 
         active_pe_units = process_sample(awh_sim.state, awh_sim.active_state)
 

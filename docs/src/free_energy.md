@@ -2,8 +2,6 @@
 
 ## Free energies with MBAR
 
-### A brief introduction
-
 One of the most relevant uses of molecular dynamics (MD) is the estimation of free energy (FE) changes along a given reaction coordinate. One may be interested in, for example, how favorable the binding of a ligand to a target protein is; or which conformer of a molecule is the most stable. These are the kind of questions that can be addressed with FE techniques.
 
 Through the years, researchers have developed a collection of techniques to solve these problems. As early as 1954, Robert W Zwanzig introduced the [FE perturbation](https://doi.org/10.1063/1.1740409) method, leading to the Zwanzig equation:
@@ -583,7 +581,7 @@ This generates the necessary inputs to use the self-consistent iteration method 
 F_k, logN = Molly.iterate_mbar(u, win_of, N_counts)
 ```
 
-The self-consistent iteration converges slowly when neighbouring states overlap poorly, as on long temperature ladders. In that case `method=:newton` solves the same equations with a damped Newton method, which stops when the weights of every sampled state are normalised to within `atol`. Free energies from a related problem, for instance from the previous step of an optimisation or from the full data set when solving a subset, can be passed as `f_init` so that only a few iterations are needed:
+The self-consistent iteration converges slowly when neighboring states overlap poorly, as on long temperature ladders. In that case `method=:newton` solves the same equations with a damped Newton method, which stops when the weights of every sampled state are normalised to within `atol`. Free energies from a related problem, for instance from the previous step of an optimisation or from the full data set when solving a subset, can be passed as `f_init` so that only a few iterations are needed:
 
 ```julia
 # MBAR.jl
@@ -676,7 +674,7 @@ where $\Delta G_{\text{restraint}}$ explicitly accounts for the analytical cost 
 
 ## Relative Binding Free Energies
 
-Relative Binding Free Energy (RBFE) calculations estimate the difference in binding affinity between two chemically related ligands ($\Delta\Delta G_{bind}$) bound to a target protein. Rather than simulating the physical unbinding process directly, RBFE employs a thermodynamic cycle that transforms Ligand A into Ligand B in both the bound state (complexed with the protein in solvent) and the unbound state (ligand in solvent alone).          
+Relative Binding Free Energy (RBFE) calculations estimate the difference in binding affinity between two chemically related ligands ($\Delta\Delta G_{bind}$) bound to a target protein. Rather than simulating the physical unbinding process directly, RBFE employs a thermodynamic cycle that transforms Ligand A into Ligand B in both the bound state (complexed with the protein in solvent) and the unbound state (ligand in solvent alone).
 
 ```
                 ΔG_bind(A)
@@ -743,7 +741,7 @@ The mathematical difference between single vs dual topology is the effect of par
 
 $$E^{LJ}_{ij} = (1-\lambda)4\epsilon_{A}\left[ \left(\frac{\sigma_{A}}{r_{ij}}\right)^{12} - \left(\frac{\sigma_{A}}{r_{ij}}\right)^6\right] + \lambda4\epsilon_{B}\left[ \left(\frac{\sigma_{B}}{r_{ij}}\right)^{12} - \left(\frac{\sigma_{B}}{r_{ij}}\right)^6\right]$$
 where
-$$\epsilon_{X} = \sqrt{\epsilon^{X}_{i}\cdot\epsilon^{X}_{j}}$$ and 
+$$\epsilon_{X} = \sqrt{\epsilon^{X}_{i}\cdot\epsilon^{X}_{j}}$$ and
 $$\sigma_{X} = \frac{\sigma^{X}_{i}+\sigma^{X}_{j}}{2}$$
 
 whereas in single topology the parameters are scaled:
@@ -783,7 +781,7 @@ Molly.DefaultLambdaScheduler(
 ```
 the default is dual topology while in OpenFE single topology is used, OpenFE also uses other settings during set up and the differences between default and OpenFE are outlined below.
 
-All schedulers are a [`Molly.LambdaScheduler`](@ref) with a different schedule, e.g. `Molly.DefaultLambdaScheduler()` is `Molly.LambdaScheduler(Molly.DefaultSchedule())`, so they take the same options and differ in how the electrostatics and sterics are staged along $\lambda$: [`Molly.LinearLambdaScheduler`](@ref), [`Molly.GROMACSLambdaABFEScheduler`](@ref) and [`Molly.GROMACSLambdaRBFEScheduler`](@ref) (which use two PME grids and scale linearly in between, rather than depositing a scaled charge on the grid, similar to GROMACS approach), [`Molly.NAMDLambdaScheduler`](@ref), [`Molly.QuartersLambdaScheduler`](@ref) and [`Molly.EleScaledLambdaScheduler`](@ref). Below shows how global λ is scaled for the sterics per scheduler and role. 
+All schedulers are a [`Molly.LambdaScheduler`](@ref) with a different schedule, e.g. `Molly.DefaultLambdaScheduler()` is `Molly.LambdaScheduler(Molly.DefaultSchedule())`, so they take the same options and differ in how the electrostatics and sterics are staged along $\lambda$: [`Molly.LinearLambdaScheduler`](@ref), [`Molly.GROMACSLambdaABFEScheduler`](@ref) and [`Molly.GROMACSLambdaRBFEScheduler`](@ref) (which use two PME grids and scale linearly in between, rather than depositing a scaled charge on the grid, similar to GROMACS approach), [`Molly.NAMDLambdaScheduler`](@ref), [`Molly.QuartersLambdaScheduler`](@ref) and [`Molly.EleScaledLambdaScheduler`](@ref). Below shows how global λ is scaled for the sterics per scheduler and role.
 
 ![All lambda schedulers with the specific lambda scaling for each role (dual=true)](images/scheduler_plots.png)
 
@@ -792,7 +790,7 @@ All schedulers are a [`Molly.LambdaScheduler`](@ref) with a different schedule, 
 Every [`Atom`](@ref) has an `alch_role` that tells the λ interactions how the atom changes along the transformation. [`AbsoluteFESystem`](@ref) and [`RelativeFESystem`](@ref) set the roles, so they normally do not have to be given by hand. The roles are not exported, e.g. `Molly.InsertRole`.
 
 | Role | Value | Atoms | Along $\lambda$ |
-|---|---|---|---|
+|:--|:--|:--|:--|
 | `EnvRole` | 0 | Atoms that are not alchemical, e.g. solvent, protein and ions. The default of [`Atom`](@ref), and the role of every atom outside the mapping in both setups. | Never scaled. |
 | `CoreRole` | 1 | Single topology: atoms present in both end states whose parameters differ, e.g. the core atoms of a relative transformation. They are not decoupled, but their charges, Lennard-Jones and bonded parameters change because they are connected to alchemical atoms. | Parameters are interpolated between the A and B values; torsions are energy scaled, $(1-\lambda)E^A + \lambda E^B$. |
 | `CoreDRole` | 3 | Dual topology: the copy of a core atom with the parameters of state A. | Scaled by $1-\lambda$, including its bonded terms. |
@@ -815,11 +813,11 @@ The reaction field correction of excluded pairs and self terms, [`CoulombReactio
 Molly has many more options for running RBFE calculations than OpenFE including different softcore potentials, variety of $\lambda$-scaled bonded energy functions (e.g. CMAP torsions, periodic and harmonic torsion, etc.), lambda schedulers, and the option for either single or dual topology. To match the OpenFE settings and architectural choices for setup, we have implemented the [`Molly.OpenFEScheduler`](@ref). When using this with `lj_softcore=:gapsys, coulomb_softcore=:scaled`, the system setup will be performed similar to the system setup in [OpenFE](https://github.com/OpenFreeEnergy/openfe/blob/main/src/openfe/protocols/openmm_rfe/_rfe_utils/relative.py), which uses a single topology and specific setup choices, including:
 
 - Only using a softcore potential for the LennardJones potential, the CoulombEwald direct space is scaled by lambda directly without using a softcore.
-- In CoulombEwald potential, the charges are individually scaled for the regular interactions: 
+- In CoulombEwald potential, the charges are individually scaled for the regular interactions:
 
-    $$q_{ij} = ((1-\lambda)q^A_i+\lambda q^B_i) \cdot ((1-\lambda)q^A_j+\lambda q^B_j)$$ 
+    $$q_{ij} = ((1-\lambda)q^A_i+\lambda q^B_i) \cdot ((1-\lambda)q^A_j+\lambda q^B_j)$$
 
-    But state scaled for the 1-4 interactions: 
+    But state scaled for the 1-4 interactions:
 
     $$q_{ij} = (1-\lambda)(q^A_iq^A_j) + \lambda(q^B_iq^B_j)$$
 
@@ -861,7 +859,7 @@ AT = Array
 
 # --- Force Field Setup ---
 ff = MolecularForceField(
-    joinpath.(Molly.force_field_dir(), ["amber14/tip3p.xml", "testing/benzene.xml"])...; 
+    joinpath.(Molly.force_field_dir(), ["amber14/tip3p.xml", "testing/benzene.xml"])...;
     units=true,
     float_type=FT,
 )
@@ -999,8 +997,8 @@ Then we can use SystemA and SystemB to set up a hybrid system with a single topo
 ```julia
 # --- Hybrid System Setup ---
 global_λ = FT(0.0)
-sys = RelativeFESystem(sysA, sysB, global_λ, mapping, core_mapAB; 
-                       temp=298.0u"K", 
+sys = RelativeFESystem(sysA, sysB, global_λ, mapping, core_mapAB;
+                       temp=298.0u"K",
                        scheduler=Molly.OpenFEScheduler(dual=false),
                        loggers=(),
                        lj_softcore=:gapsys,
@@ -1310,7 +1308,7 @@ scheduler = Molly.DefaultLambdaScheduler(dual = true, intraLJ = true)
 The setup function builds either the solvated or vacuum leg. The solvated leg uses PME and a Langevin integrator coupled to an NPT barostat. The vacuum leg uses short-range Coulomb with an infinite boundary and infinite non-bonded cutoff so the benzene molecule is not split by a finite cutoff.
 
 ```julia
-function setup_alchemical_awh(pdb_file, solute_indices; is_vacuum = false, 
+function setup_alchemical_awh(pdb_file, solute_indices; is_vacuum = false,
                                 rng = Random.default_rng())
     boundary = is_vacuum ? CubicBoundary(FT(Inf) * u"nm") : nothing
     dist_cutoff = is_vacuum ? FT(Inf) * u"nm" : CUTOFF
@@ -1343,10 +1341,10 @@ function setup_alchemical_awh(pdb_file, solute_indices; is_vacuum = false,
 ```
 
 !!! warning "Integrating equations of motion with alchemical transformations"
-    
+
     When running simulations in which some of the atoms are achemicaly decoupled from the system
     some care must be taken with the integrator of choice. Decoupling atoms can make them incredibly
-    fast, which will appear as a huge contribution to the kinetic energy tensor. Therefore any temperature 
+    fast, which will appear as a huge contribution to the kinetic energy tensor. Therefore any temperature
     calculation that depends on said tensor will be prone to errors, since one could argue
     that a fully decoupled set of atoms should not contribute to the overall temperature of the system.
 
@@ -1363,8 +1361,7 @@ After minimization and equilibration, the script checks that the barostat has no
 ```julia
     if !is_vacuum
         edge = minimum(Molly.box_sides(sys_base.boundary))
-        edge >= 2 * dist_cutoff || error("equilibrated box edge $edge 
-                                           is smaller than twice the cutoff")
+        edge >= 2 * dist_cutoff || error("equilibrated box edge $edge is smaller than twice the cutoff")
     end
 
     thermo_states = ThermoState[]
@@ -1589,7 +1586,7 @@ TSS can also forget early history. With [`Molly.TSSHistoryForgetting`](@ref) and
 A [`TSSSimulation`](@ref) runs one or more physical replicas. They share the window estimators and are advanced one cycle at a time. The `replica_parallel` keyword argument of [`simulate!`](@ref) chooses how a cycle is run:
 
 | `replica_parallel` | What it does | Use it when |
-| --- | --- | --- |
+| :-- | :-- | :-- |
 | `:serial` | The replicas run one after another. | Running on one GPU, or on CPU with one replica. |
 | `:threads` | Each replica gets its own CPU thread. | Running on CPU with several replicas. |
 | `:distributed` | Each GPU gets a worker process from Distributed.jl, and the replicas of a cycle are dealt out between them. | Running on several GPUs. |
@@ -1629,10 +1626,9 @@ A couple of important things to note for performance:
 - **`build_λ_systems = false`.** The λ systems, one per thermodynamic state, are most of the memory of a TSS run, and in a distributed run only the workers need them. This keeps memory off the main process, but only use it for distributed runs.
 - **`BLAS.set_num_threads(1)`.** Julia starts dozens of BLAS threads by default. The estimator update is tiny, however each call wakes all of them and starves the thread that launches the GPU kernels, making the GPU wait for it. Not setting it to one can cause a slow down of 4.5x on a compute node on a cluster.
 
-!!! warning "PMF deconvolution not (yet) supported on multi GPU"
+!!! warning "PMF deconvolution not supported on multi GPU"
 
-    PMF deconvolution is not supported with `:distributed`. This is work in progress, so for now recommended to use `:serial` for any PMF deconvolution TSS.
-
+    PMF deconvolution is not supported with `:distributed`, for now use `:serial` for any PMF deconvolution TSS.
 
 ### Scaling with system size
 
@@ -1911,7 +1907,7 @@ tss_solvation_replica_rngs(seed::Integer) =
 The setup function constructs the solvated and vacuum legs. The non-bonded treatment is chosen before alchemical states are generated: PME for the solvated leg, and short-range Coulomb with an infinite cutoff for the vacuum leg.
 
 ```julia
-function setup_alchemical_tss(pdb_file, solute_indices; is_vacuum = false, 
+function setup_alchemical_tss(pdb_file, solute_indices; is_vacuum = false,
                                 rng = Random.default_rng())
     boundary = is_vacuum ? CubicBoundary(FT(Inf) * u"nm") : nothing
     dist_cutoff = is_vacuum ? FT(Inf) * u"nm" : CUTOFF
@@ -1948,8 +1944,7 @@ After minimization and equilibration, the script checks that the barostat has no
 ```julia
     if !is_vacuum
         edge = minimum(Molly.box_sides(sys_base.boundary))
-        edge >= 2 * dist_cutoff || error("equilibrated box edge $edge 
-                                           is smaller than twice the cutoff")
+        edge >= 2 * dist_cutoff || error("equilibrated box edge $edge is smaller than twice the cutoff")
     end
 
     thermo_states = ThermoState[]
@@ -1986,7 +1981,7 @@ The TSS graph is a one-dimensional non-periodic ladder. With 20 states and `TSS_
 
     total_steps = Int(floor(TSS_TIME / Δt))
     n_cycles = Int(floor(total_steps / (SELF_ADJUSTMENT_STEPS * N_MD_STEPS)))
-    first_states = N_REPLICAS == 1 ? [1] : round.(Int, range(1, length(lambda_schedule); 
+    first_states = N_REPLICAS == 1 ? [1] : round.(Int, range(1, length(lambda_schedule);
                                                     length = N_REPLICAS))
 
     tss_sim = TSSSimulation(
@@ -2248,7 +2243,7 @@ The arrays in a sample, and the system, are reused by the simulation, so a logge
 
 ### Method overview
 
-[Replica exchange molecular dynamics](https://doi.org/10.1016/S0009-2614(99)01123-9) (REMD) runs one replica in each state of a discrete ladder of thermodynamic states and periodically attempts to swap the configurations of neighbouring states. In [Hamiltonian replica exchange](https://doi.org/10.1063/1.1472510) (HREMD) the states share the temperature and differ in their Hamiltonian, here the alchemical coupling $\lambda_1, \lambda_2, \dots, \lambda_K$. Exchanges let a configuration that is trapped in one state escape through the others, which enhances sampling across the barriers along the alchemical path.
+[Replica exchange molecular dynamics](https://doi.org/10.1016/S0009-2614(99)01123-9) (REMD) runs one replica in each state of a discrete ladder of thermodynamic states and periodically attempts to swap the configurations of neighboring states. In [Hamiltonian replica exchange](https://doi.org/10.1063/1.1472510) (HREMD) the states share the temperature and differ in their Hamiltonian, here the alchemical coupling $\lambda_1, \lambda_2, \dots, \lambda_K$. Exchanges let a configuration that is trapped in one state escape through the others, which enhances sampling across the barriers along the alchemical path.
 
 An exchange between states $i$ and $j$, occupied by configurations $x_i$ and $x_j$, is accepted with the Metropolis-Hastings criterion
 
@@ -2258,7 +2253,7 @@ where the reduced energy difference is
 
 $$\Delta \Delta u = \left[ u_j(x_i) + u_i(x_j) \right] - \left[ u_i(x_i) + u_j(x_j) \right]$$
 
-In Molly, a [`ReplicaSystem`](@ref) is built from one [`ThermoState`](@ref) per state, and [`ReplicaExchangeMD`](@ref) sets the time step `dt` and the time between exchange attempts, `exchange_time`. [`simulate!`](@ref) with a [`ReplicaSystem`](@ref) and a [`ReplicaExchangeMD`](@ref) calls [`Molly.simulate_remd!`](@ref), which propagates every replica with the Hamiltonian of the state it is currently in and, after every `exchange_time`, attempts exchanges between neighbouring states, alternating between the pairs $(1, 2), (3, 4), \dots$ and $(2, 3), (4, 5), \dots$. `state_indices[k]` is the replica that is currently in state $k$, and accepted exchanges are recorded in `exchange_logger`. The loggers in `replica_loggers` belong to a state rather than to a replica, so each records the configurations sampled in its state. Repeated calls continue from `current_step`. With CPU arrays the states are propagated in parallel on threads. With GPU arrays each GPU is driven by its own worker process, and the systems are sent to the workers on the first call only; later calls send the coordinates, velocities and boxes.
+In Molly, a [`ReplicaSystem`](@ref) is built from one [`ThermoState`](@ref) per state, and [`ReplicaExchangeMD`](@ref) sets the time step `dt` and the time between exchange attempts, `exchange_time`. [`simulate!`](@ref) with a [`ReplicaSystem`](@ref) and a [`ReplicaExchangeMD`](@ref) calls [`Molly.simulate_remd!`](@ref), which propagates every replica with the Hamiltonian of the state it is currently in and, after every `exchange_time`, attempts exchanges between neighboring states, alternating between the pairs $(1, 2), (3, 4), \dots$ and $(2, 3), (4, 5), \dots$. `state_indices[k]` is the replica that is currently in state $k$, and accepted exchanges are recorded in `exchange_logger`. The loggers in `replica_loggers` belong to a state rather than to a replica, so each records the configurations sampled in its state. Repeated calls continue from `current_step`. With CPU arrays the states are propagated in parallel on threads. With GPU arrays each GPU is driven by its own worker process, and the systems are sent to the workers on the first call only; later calls send the coordinates, velocities and boxes.
 
 ### Free energy estimator
 
@@ -2538,7 +2533,7 @@ save("hremd_solvation_profile.png", fig_fe)
 
 ![HREMD alchemical free energy profile](images/hremd_solvation_profile.png)
 
-The exchange acceptance of every neighbouring pair of states shows how well the ladder mixes, and plays the role of the visited-state histograms of AWH and TSS. A pair that never exchanges splits the ladder in two and invalidates the MBAR estimate. Each pair is attempted every other exchange cycle.
+The exchange acceptance of every neighboring pair of states shows how well the ladder mixes, and plays the role of the visited-state histograms of AWH and TSS. A pair that never exchanges splits the ladder in two and invalidates the MBAR estimate. Each pair is attempted every other exchange cycle.
 
 ```julia
 function pair_acceptance(exchange_logger, K)
@@ -2593,7 +2588,7 @@ save("hremd_solvation_acceptance.png", fig_acc)
 
 ![HREMD exchange acceptance](images/hremd_solvation_acceptance.png)
 
-The replica exchange history follows every replica through the ladder of the solvated leg. The exchange logger stores `state_indices` after every exchange cycle, from which the state of each replica is recovered; a replica moves to a neighbouring state whenever an exchange is accepted. Replicas that travel the whole ladder carry configurations between the coupled and decoupled states, while a replica confined to a few states points to a bottleneck.
+The replica exchange history follows every replica through the ladder of the solvated leg. The exchange logger stores `state_indices` after every exchange cycle, from which the state of each replica is recovered; a replica moves to a neighboring state whenever an exchange is accepted. Replicas that travel the whole ladder carry configurations between the coupled and decoupled states, while a replica confined to a few states points to a bottleneck.
 
 ```julia
 function replica_state_history(exchange_logger, K)
@@ -2686,7 +2681,7 @@ Lowest pair acceptance in solvent:   0.149
 =========================================
 ```
 
-The experimental hydration free energy of benzene is $-3.67 \pm 0.05$ kJ mol^-1 ([Kashefolgheta et al. 2020](https://pubs.acs.org/jctcce/article/16/12/7556/617259/Evaluating-Classical-Force-Fields-against)), 0.50 kJ mol^-1 above this result, which is within the scatter of a single run. Repeated runs of this length give between -3.6 and -4.4 kJ mol^-1, so a single run is worth about $\pm 0.5$ kJ mol^-1, while the vacuum leg reproduces to 0.01 kJ mol^-1 between runs, so the scatter comes from the solvated leg alone. Its ladder mixes slowly where the cavity forms, the dip around states 3 and 4 in the acceptance plot above. Adding $\lambda$ states in that region, so that neighbouring states overlap more, and running for longer both reduce the scatter.
+The experimental hydration free energy of benzene is $-3.67 \pm 0.05$ kJ mol^-1 ([Kashefolgheta et al. 2020](https://pubs.acs.org/jctcce/article/16/12/7556/617259/Evaluating-Classical-Force-Fields-against)), 0.50 kJ mol^-1 above this result, which is within the scatter of a single run. Repeated runs of this length give between -3.6 and -4.4 kJ mol^-1, so a single run is worth about $\pm 0.5$ kJ mol^-1, while the vacuum leg reproduces to 0.01 kJ mol^-1 between runs, so the scatter comes from the solvated leg alone. Its ladder mixes slowly where the cavity forms, the dip around states 3 and 4 in the acceptance plot above. Adding $\lambda$ states in that region, so that neighboring states overlap more, and running for longer both reduce the scatter.
 
 ## Free energies with Metadynamics
 
@@ -2702,7 +2697,7 @@ Once the bias has grown to compensate the underlying free energy landscape, $V_{
 
 In Molly this is implemented by [`Metadynamics`](@ref), usable directly as a `general_inters` entry. Hills on periodic CVs such as [`CalcTorsion`](@ref) wrap around automatically; custom CV types opt in by defining [`Molly.cv_period`](@ref). The CVs and the resulting force or potential are evaluated each step and the rate at which new gaussians are added is controlled via `n_steps`. Two aspects are controlled by Julia type dispatch:
 
-- **Hill memory**, a [`Molly.AbstractMetadynamicsMemory`](@ref): 
+- **Hill memory**, a [`Molly.AbstractMetadynamicsMemory`](@ref):
     - [`ListHills`](@ref) stores every deposited hill and sums them at evaluation time (exact, O(n_hills), no knowledge of CV range needed)
     - [`GridHills`](@ref) accumulates hills onto a discretized grid instead (approximate, O(1) regardless of the number of hills), as a 1D grid for one CV or a dense N-dimensional grid for several.
 - **Hill height scaling**, a [`Molly.AbstractTempering`](@ref):
@@ -2836,10 +2831,6 @@ mean_r = sum(w .* r_s) # Unbiased average distance
 ```
 
 The file has the columns step, CV values, bias, offset, hill height and log weight, and is written in batches, so call `flush(bias.logger)` after the run to write the last one. The frames are the deposit steps, so a smaller `n_steps` gives more of them. [`Molly.metadynamics_log_weights`](@ref) gives the unnormalised log weights. The memory must be a [`GridHills`](@ref), or `cv_points` (a uniform grid of CV values) must be passed to integrate $c(t)$ over.
-
-```@docs
-Base.flush(::MetadynamicsLogger)
-```
 
 Metadynamics with [`ReplicaExchangeMD`](@ref) or [`MetropolisMonteCarlo`](@ref) isn't supported yet.
 

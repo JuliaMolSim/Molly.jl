@@ -91,7 +91,7 @@ n_states(space::ExtendedStateSpace) = length(space.betas)
 
 # Only the interactions of the carrier are read, but the base system and the finder are still
 # constrained twice over: `neighbor_finder=nothing` is rejected whenever a pairwise interaction uses
-# the neighbour list, and the base has to be on the same device as the interactions handed in, since
+# the neighbor list, and the base has to be on the same device as the interactions handed in, since
 # `System` checks that before it applies `array_type`. So the base is the source-type system and its
 # own finder comes along, which costs one mask conversion per call and is thrown away with it
 function convert_state_inters(ref_sys, pairwise, specific, general, ::Type{AT}) where AT
@@ -106,7 +106,7 @@ function convert_state_inters(ref_sys, pairwise, specific, general, ::Type{AT}) 
     return (carrier.pairwise_inters, carrier.specific_inter_lists, carrier.general_inters)
 end
 
-# The exclusion masks in the form the neighbour finders of the target device store them, so that
+# The exclusion masks in the form the neighbor finders of the target device store them, so that
 # every state shares one object instead of bit-packing its own: `to_bitmatrix` returns a `BitMatrix`
 # unchanged, but builds a new one from the dense `Matrix{Bool}` that a device array converts to
 function localize_mask(mask, ::Type{AT}) where AT

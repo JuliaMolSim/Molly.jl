@@ -65,8 +65,6 @@ parameter_prefix(::Coulomb) = "inter_CO_"
 parameter_fields(::Type{<:Coulomb}) =
     ((:weight_special, "weight_14"), (:coulomb_const, "coulomb_const"))
 
-
-
 @inline function force(inter::Coulomb{C},
                        dr,
                        atom_i,
@@ -207,11 +205,9 @@ function to_lambda_function(inter::Coulomb, ::ScaledSoftCore; λ_mixing=MinimumM
                             weight_special=inter.weight_special, coulomb_const=inter.coulomb_const)
 end
 
-
 parameter_prefix(::CoulombScaled) = "inter_CO_"
 parameter_fields(::Type{<:CoulombScaled}) =
     ((:weight_special, "weight_14"), (:coulomb_const, "coulomb_const"))
-
 
 @inline function force(inter::CoulombScaled{C},
                        dr,
@@ -448,7 +444,6 @@ parameter_prefix(::CoulombSoftCoreBeutler) = "inter_CO_"
 parameter_fields(::Type{<:CoulombSoftCoreBeutler}) =
     ((:α, "α"), (:weight_special, "weight_14"), (:coulomb_const, "coulomb_const"))
 
-
 @inline function force(inter::CoulombSoftCoreBeutler,
                        dr,
                        atom_i,
@@ -665,7 +660,6 @@ parameter_prefix(::CoulombSoftCoreGapsys) = "inter_CO_"
 parameter_fields(::Type{<:CoulombSoftCoreGapsys}) =
     ((:α, "α"), (:σQ, "σQ"), (:weight_special, "weight_14"),
      (:coulomb_const, "coulomb_const"))
-
 
 # σQ of the Gapsys soft core, in nm, with units only if the interaction it replaces has them
 function softcore_σQ(σQ, coulomb_const, float_type)
@@ -914,7 +908,6 @@ parameter_fields(::Type{<:CoulombReactionField}) =
      (:solute_dielectric, "solute_dielectric"), (:weight_special, "weight_14"),
      (:coulomb_const, "coulomb_const"))
 
-
 @inline function force(inter::CoulombReactionField,
                        dr,
                        atom_i,
@@ -1093,7 +1086,6 @@ parameter_fields(::Type{<:CoulombReactionFieldScaled}) =
      (:solute_dielectric, "solute_dielectric"), (:weight_special, "weight_14"),
      (:coulomb_const, "coulomb_const"))
 
-
 function to_lambda_function(inter::CoulombReactionField, ::ScaledSoftCore; λ_mixing=MinimumMixing(), 
                                 scheduler=DefaultLambdaScheduler(), float_type=Float32, args...)
     return CoulombReactionFieldScaled(dist_cutoff=inter.dist_cutoff, solvent_dielectric=inter.solvent_dielectric,
@@ -1101,7 +1093,6 @@ function to_lambda_function(inter::CoulombReactionField, ::ScaledSoftCore; λ_mi
                                     use_neighbors=inter.use_neighbors, λ_mixing=λ_mixing, scheduler=scheduler, 
                                     weight_special=inter.weight_special, coulomb_const=inter.coulomb_const)
 end
-
 
 @inline function force(inter::CoulombReactionFieldScaled,
                        dr,
@@ -1280,7 +1271,6 @@ parameter_fields(::Type{<:CoulombSoftCoreBeutlerReactionField}) =
     ((:dist_cutoff, "dist_cutoff"), (:solvent_dielectric, "solvent_dielectric"),
      (:solute_dielectric, "solute_dielectric"), (:α, "α"), (:weight_special, "weight_14"),
      (:coulomb_const, "coulomb_const"))
-
 
 function to_lambda_function(inter::CoulombReactionField, ::BeutlerSoftCore; α=0.3, λ_mixing=MinimumMixing(), 
                             scheduler=DefaultLambdaScheduler(), float_type=Float32,
@@ -1517,7 +1507,6 @@ parameter_fields(::Type{<:CoulombSoftCoreGapsysReactionField}) =
     ((:dist_cutoff, "dist_cutoff"), (:solvent_dielectric, "solvent_dielectric"),
      (:solute_dielectric, "solute_dielectric"), (:α, "α"), (:σQ, "σQ"),
      (:weight_special, "weight_14"), (:coulomb_const, "coulomb_const"))
-
 
 function to_lambda_function(inter::CoulombReactionField, ::GapsysSoftCore; α=0.3, σQ=1.0u"nm", 
                                 λ_mixing=MinimumMixing(), scheduler=DefaultLambdaScheduler(), 
@@ -2111,7 +2100,6 @@ parameter_fields(::Type{<:CoulombEwaldScaled}) =
     ((:dist_cutoff, "dist_cutoff"), (:weight_special, "weight_14"),
      (:coulomb_const, "coulomb_const"))
 
-
 # The λ versions of CoulombEwald have no ϵr, so it is folded into the Coulomb constant
 function to_lambda_function(inter::CoulombEwald, ::ScaledSoftCore; α=0.3,
                                 λ_mixing=MinimumMixing(), scheduler=DefaultLambdaScheduler(), 
@@ -2332,7 +2320,6 @@ parameter_fields(::Type{<:CoulombSoftCoreBeutlerEwald}) =
     ((:dist_cutoff, "dist_cutoff"), (:α, "α"), (:weight_special, "weight_14"),
      (:coulomb_const, "coulomb_const"))
 
-
 function to_lambda_function(inter::CoulombEwald, ::BeutlerSoftCore; α=0.3, σ_mixing=LorentzMixing(),
                                      ϵ_mixing=GeometricMixing(), λ_mixing=MinimumMixing(), scheduler=DefaultLambdaScheduler(), float_type=Float32, args...)
     return CoulombSoftCoreBeutlerEwald(dist_cutoff=inter.dist_cutoff, error_tol=inter.error_tol, α=float_type(α), 
@@ -2549,7 +2536,6 @@ for IT in (:CoulombEwald, :CoulombEwaldScaled, :CoulombSoftCoreBeutlerEwald,
         return $IT(fields..., Val(uses_approximate_erfc(inter)))
     end
 end
-
 
 function to_lambda_function(inter::CoulombEwald, ::GapsysSoftCore; α=0.3, σQ=1.0u"nm", λ_mixing=MinimumMixing(), 
                                 scheduler=DefaultLambdaScheduler(), float_type=Float32, args...)

@@ -132,7 +132,6 @@ plain_interaction(d::RBTorsionλ, λ_params) = RBTorsion(params_mixing(λ_params
         params_mixing(λ_params, d.c1), params_mixing(λ_params, d.c2), params_mixing(λ_params, d.c3),
         params_mixing(λ_params, d.c4), params_mixing(λ_params, d.c5))
 
-
 @inline function force(d::RBTorsionλ, coords_i, coords_j, coords_k, coords_l, boundary,
                        atom_i, atom_j, atom_k, atom_l, args...)
     λ, λ_params = bonded_lambda(d, (atom_i, atom_j, atom_k, atom_l))

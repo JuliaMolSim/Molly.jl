@@ -1240,7 +1240,6 @@ function run_tss_worker_cycles(requests)
     return results
 end
 
-
 function collect_windowed_tss_observations_distributed!(sim::TSSSimulation,
                                                         links,
                                                         initial_step::Int,
