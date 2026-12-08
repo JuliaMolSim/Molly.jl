@@ -1,7 +1,9 @@
 [deps]
+AtomsCalculators = "a3e0e189-c65a-42c1-833c-339540406eb1"
 CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
 CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
 DelimitedFiles = "8bb1440f-4735-579b-a4ab-409b98df4dab"
+GPUArrays = "0c68f7d7-f131-5f86-a1c3-88cf8149b2d7"
 LazyArtifacts = "4af54fe1-eca0-43a8-85a7-787d91b784e3"
 Molly = "aa0f7f06-fcc0-5ec4-a7f3-a573f33f9c4c"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"

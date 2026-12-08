@@ -5,14 +5,14 @@
 #   Energies and biases are in kJ/mol; lambda states are numbered from 1 and bias loops from 0,
 #   as in the paper.
 #
-#   Nothing local is needed to run it: these lines put Molly and CairoMakie in a throwaway
+#   Nothing local is needed to run it: these lines put Molly and the other packages in a throwaway
 #   environment and leave the results in the directory they are run from. The arguments are the
 #   number of replicates (1 by default) and the device, gpu or cpu (gpu by default):
 #
 #     julia -t 8 -e 'using Pkg
 #         Pkg.activate(temp=true)
 #         Pkg.add(url="https://github.com/JuliaMolSim/Molly.jl", rev="master")  # or a fork, branch
-#         Pkg.add(["CairoMakie", "CUDA", "StatsBase"])
+#         Pkg.add(["AtomsCalculators", "CairoMakie", "CUDA", "GPUArrays", "StatsBase"])
 #         using Molly
 #         include(joinpath(pkgdir(Molly), "scripts", "ladybugs_tutorial",
 #                          "ladybugs_tutorial.jl"))' 1 gpu
@@ -47,7 +47,7 @@ device in ("gpu", "cpu") || error("the second argument is the device, gpu or cpu
 ##   time the tutorial runs and then kept in the Julia depot.
 data_dir     = mup1_data()
 lstate_file  = joinpath(data_dir, "LambdaStates.txt")   # end states first
-amber_dir    = joinpath(dirname(pathof(Molly)), "..", "data", "force_fields", "amber14")
+amber_dir    = joinpath(Molly.force_field_dir(), "amber14")
 ff_files     = joinpath.(amber_dir, ["protein.ff14SB.xml", "tip3p.xml"])
 substituents = ["me", "eth", "ipr", "npr", "ibu", "rbut"]
 main_dir     = pwd()                 # the runs and the plot go here
