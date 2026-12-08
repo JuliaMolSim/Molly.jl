@@ -904,7 +904,11 @@ function System(coord_file::AbstractString,
         end
     end
 
-    if use_charge_from_residue
+    # An atom takes the charge of its atom type when a NonbondedForce entry sets one,
+    #   and otherwise the charge from its residue template when the force field uses
+    #   <UseAttributeFromResidue name="charge"/>, so that files of the two kinds can be combined
+    charge_from_type = [!ismissing(force_field.atom_types[t].charge) for t in atom_type_of]
+    if use_charge_from_residue && !all(charge_from_type)
         # The matched templates include patched ones, which are not in the force field
         templates = union(values(force_field.residues), template_of)
         charge_type_of = charge_type_labels(charge_types, templates, template_of, template_id_of)
@@ -919,22 +923,19 @@ function System(coord_file::AbstractString,
         if (units && T(at.σ) < zero(T)u"nm") || (!units && T(at.σ) < zero(T))
             error("atom $ai type $atype has unset σ or ϵ")
         end
-        if use_charge_from_residue
+        if charge_from_type[ai]
+            ch = T(at.charge)
+        elseif use_charge_from_residue
             ch = charge_of[ai]
             if ismissing(ch)
                 error("atom $ai (type $atype) has no charge in the residue template it " *
-                      "was matched to, the force field uses " *
-                      "<UseAttributeFromResidue name=\"charge\"/> so every atom in a " *
-                      "residue template needs a charge attribute")
+                      "was matched to or in a NonbondedForce entry of the force field, " *
+                      "every atom needs a charge from one of the two")
             end
             ch = T(ch)
         else
-            ch = force_field.atom_types[atype].charge
-            if ismissing(ch)
-                error("atom $ai has type $atype, which has no charge set in a " *
-                      "NonbondedForce entry of the force field")
-            end
-            ch = T(ch)
+            error("atom $ai has type $atype, which has no charge set in a " *
+                  "NonbondedForce entry of the force field")
         end
         push!(atoms_abst, Atom(index=Int32(ai), atom_type=Int32(ati), mass=T(at.mass), charge=ch,
                                σ=T(at.σ), ϵ=T(at.ϵ), λ=T(1.0)))
@@ -961,7 +962,7 @@ function System(coord_file::AbstractString,
             chain_id=chain_ai,
             element=element_of[ai],
             hetero_atom=hetero_atoms[ai],
-            charge_type=(use_charge_from_residue ? charge_type_of[ai] : atype),
+            charge_type=(charge_from_type[ai] ? atype : charge_type_of[ai]),
         ))
     end
     atoms = to_device([atoms_abst...], AT)

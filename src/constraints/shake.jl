@@ -523,9 +523,6 @@ function accumulate_rattle_velocity_virial_gpu!(coords, velocities_before, veloc
                                         boundary, ca, context, backend, block_size)
 end
 
-# The RATTLE equations are modified from LAMMPS:
-# https://github.com/lammps/lammps/blob/develop/src/RIGID/fix_rattle.cpp
-
 @inline function solve_2x2_exactly(λ, A, C)
     determinant = (A[1, 1] * A[2, 2]) - (A[1, 2] * A[2, 1])
 

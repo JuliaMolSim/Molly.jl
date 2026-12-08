@@ -990,8 +990,18 @@ function read_ff_xml!(ff_file, ff_param_array, atom_types, atom_type_order, attr
                 w = parse_attr(T, entry, "lj14scale", ff_file)
                 set_scale_14!(ff_param_array, 4, w, "NonbondedForce", "lj14scale", ff_file)
             end
+            # Charges of one entry come from either its <Atom> tags or the residue templates,
+            #   entries of different files can differ
+            charge_from_residue = any(e -> e.name == "UseAttributeFromResidue" &&
+                                           get_ezxml(e, "name", "") == "charge", eachelement(entry))
             for atom_or_attr in eachelement(entry)
                 if atom_or_attr.name == "Atom"
+                    if charge_from_residue && haskey(atom_or_attr, "charge")
+                        throw(ForceFieldXMLError("the NonbondedForce entry in force field file " *
+                                "$ff_file has a charge in an <Atom> tag and also has " *
+                                "<UseAttributeFromResidue name=\"charge\"/>, the charges of an " *
+                                "entry come from either its <Atom> tags or the residue templates"))
+                    end
                     ch = (haskey(atom_or_attr, "charge") ?
                           parse_attr(T, atom_or_attr, "charge", ff_file) : missing)
                     σ = add_units(parse_attr(T, atom_or_attr, "sigma", ff_file), u"nm", units)
