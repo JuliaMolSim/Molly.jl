@@ -10,16 +10,31 @@ Package extensions are used in order to reduce the number of dependencies:
 - To use [`rdf`](@ref), call `using KernelDensity`.
 - To use [`ANIPotential`](@ref), call `using Lux, HDF5`.
 
-## Exported names
+## Index
 
 ```@index
 Order = [:module, :type, :constant, :function, :macro]
 ```
 
-## Docstrings
+## Exported
+
+These names are available after `using Molly`.
 
 ```@autodocs
 Modules = [Molly]
 Private = false
 Order = [:module, :type, :constant, :function, :macro]
+Filter = t -> any(n -> Base.isexported(Molly, n) && getfield(Molly, n) === t, names(Molly))
+```
+
+## Public
+
+These names are part of the public API but are not exported.
+Access them as `Molly.x`, for example `Molly.data_dir()`.
+
+```@autodocs
+Modules = [Molly]
+Private = false
+Order = [:module, :type, :constant, :function, :macro]
+Filter = t -> !any(n -> Base.isexported(Molly, n) && getfield(Molly, n) === t, names(Molly))
 ```
