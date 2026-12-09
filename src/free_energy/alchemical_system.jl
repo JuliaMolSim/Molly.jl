@@ -289,7 +289,8 @@ function lambda_general_inters(sys, atoms, boundary, scheduler, global_λ)
                                 grad_safe=inter.grad_safe, error_tol=inter.error_tol,
                                 order=inter.order, ϵr=inter.ϵr,
                                 coulomb_const=inter.coulomb_const, mesh_dims=inter.mesh_dims,
-                                fixed_charges=false, scheduler=scheduler, λ=FT(global_λ)))
+                                fixed_charges=!isnothing(inter.pc_sum), scheduler=scheduler,
+                                λ=FT(global_λ)))
         elseif inter isa PME
             push!(inters, PME(inter.dist_cutoff, to_device(atoms, AT), boundary;
                               grad_safe=inter.grad_safe, error_tol=inter.error_tol,

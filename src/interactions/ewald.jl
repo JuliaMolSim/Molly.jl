@@ -2035,8 +2035,8 @@ the λ version of [`PME`](@ref) that mixes the two end states as GROMACS does.
 type when the scheduler is [`Molly.GROMACSLambdaABFEScheduler`](@ref) or
 [`Molly.GROMACSLambdaRBFEScheduler`](@ref).
 These are the only schedulers it is compatible with, and they have to use dual topology.
-The charges of the two end states are spread onto separate grids and the potential energy is
-defined as
+The charges of the two end states are spread onto the mesh one after the other and the
+potential energy is defined as
 ```math
 E = (1 - \lambda_q) E_{\mathrm{PME}}(q^A) + \lambda_q E_{\mathrm{PME}}(q^B)
 ```
@@ -2046,57 +2046,79 @@ that are switched off in an end state have zero charge.
 ``\lambda_q`` is the electrostatic coupling that the scheduler gives at the global λ `λ`,
 which is ``\min(2\lambda, 1)`` for [`Molly.GROMACSLambdaABFEScheduler`](@ref) and ``\lambda``
 for [`Molly.GROMACSLambdaRBFEScheduler`](@ref).
-The forces and the virial are mixed in the same way.
+The forces and the virial are mixed in the same way, and an end state with zero weight is
+not computed.
 The potential energy is linear in ``\lambda_q``, whereas [`PME`](@ref) with a scheduler uses
-one grid on which the charge of each atom is scaled.
+one mesh on which the charge of each atom is scaled.
 
-[`Molly.set_lambda!`](@ref) changes the global λ of a system without rebuilding the grids.
-`fixed_charges` is accepted for consistency with [`PME`](@ref) but has no effect, as the
-charges of the end states are always recalculated from the atoms.
+[`Molly.set_lambda!`](@ref) changes the global λ of a system without rebuilding the mesh.
+With `fixed_charges=true` the sums of the charges of each end state are computed once, as
+for [`PME`](@ref); they do not depend on λ.
 See [`PME`](@ref) for the other arguments, the interactions that this should be used
 alongside and the systems that it is compatible with.
 """
-struct PME_λ{T, D, K, A, I, M, BM, C, RG, CB, RB, VB, PB, P, F, B, SCH} <: AbstractEwald
-    dist_cutoff::D
-    error_tol::T
-    order::Int
-    ϵr::T
-    coulomb_const::K
-    α::A
-    mesh_dims::SVector{3, Int}
-    grid_indices::I
-    grid_fractions::M
-    bsplines_θ::M
-    bsplines_dθ::M
-    bsplines_moduli_x::BM
-    bsplines_moduli_y::BM
-    bsplines_moduli_z::BM
-    charge_grid::C
-    recip_grid::RG
-    charge_grid_buffer::CB
-    recip_conv_buffer::RB
-    virial_buffer::VB
-    partial_charge_buffer::PB
-    pc_sum::P
-    pc_abs2_sum::P
-    fft_plan::F
-    bfft_plan::B
+struct PME_λ{T, M, SCH, C} <: AbstractEwald
+    mesh::M
     scheduler::SCH
-    grad_safe::Bool
+    λ::T
+    # The sum of the charges and of their squares for each end state, or `nothing` when the
+    #   charges are not fixed
+    pc_sums::C
+    # The default constructor would take the same number of arguments as the public one
+    PME_λ{T, M, SCH, C}(mesh, scheduler, λ, pc_sums) where {T, M, SCH, C} =
+        new{T, M, SCH, C}(mesh, scheduler, λ, pc_sums)
+end
+
+# A `PME_λ` from the `PME` of its mesh, its scheduler, the weight of the end states and the
+#   charge sums of the end states
+pme_λ(mesh::M, scheduler::SCH, w::T, pc_sums::C) where {T, M, SCH, C} =
+    PME_λ{T, M, SCH, C}(mesh, scheduler, w, pc_sums)
+
+# The charge sums of the two end states, if the mesh caches its own
+function pme_λ_charge_sums(mesh, atoms, scheduler)
+    isnothing(mesh.pc_sum) && return nothing
+    T, TH = typeof(mesh.error_tol), typeof(mesh.pc_sum)
+    return (pme_charge_sums(atoms, EndStateScheduler(scheduler, zero(T)), T, TH),
+            pme_charge_sums(atoms, EndStateScheduler(scheduler, one(T)), T, TH))
+end
+
+function update_charges(pme::PME_λ, atoms)
+    mesh = update_charges(pme.mesh, atoms)
+    return pme_λ(mesh, pme.scheduler, pme.λ, pme_λ_charge_sums(mesh, atoms, pme.scheduler))
+end
+
+#=
+The scheduler of the mesh of `PME_λ`, which gives the charge of an atom at the global λ `λ`
+of `scheduler`, whatever the λ of the atom, so that the mesh sees one end state.
+=#
+struct EndStateScheduler{S, T}
+    scheduler::S
     λ::T
 end
 
-# The same `PME_λ` at another λ, reusing its grids, buffers and FFT plans: only the mesh weight in
-# the last field depends on λ, so nothing large is allocated. Used by `set_lambda!`
-function pme_lambda_reweight(pme::PME_λ, λ)
-    T = typeof(pme.error_tol)
-    fields = ntuple(i -> getfield(pme, i), fieldcount(typeof(pme)) - 1)
-    return PME_λ(fields..., pme_lambda_mesh_weight(pme.scheduler, T(λ), Val(T)))
+@inline effective_charge(s::EndStateScheduler, atom::Atom, ::Val{T}) where T =
+    effective_charge(s.scheduler, atom, Val(T), s.λ)
+
+# The settings of the mesh are read through `PME_λ`
+const pme_λ_mesh_fields = (:dist_cutoff, :error_tol, :order, :ϵr, :coulomb_const, :split,
+                           :mesh_dims, :grad_safe)
+
+function Base.getproperty(pme::PME_λ, name::Symbol)
+    return name in pme_λ_mesh_fields ? getfield(getfield(pme, :mesh), name) :
+                                       getfield(pme, name)
 end
 
-# Weight w mixing the end-state grids, E = (1 - w)E[q(0)] + wE[q(1)]. w is the electrostatic
+# The same `PME_λ` at another λ, sharing its mesh: only the weight of the end states depends
+#   on λ. Used by `set_lambda!`
+function pme_lambda_reweight(pme::PME_λ, λ)
+    T = typeof(pme.error_tol)
+    return pme_λ(pme.mesh, pme.scheduler, pme_lambda_mesh_weight(pme.scheduler, T(λ), Val(T)),
+                 pme.pc_sums)
+end
+
+# Weight w mixing the end states, E = (1 - w)E[q(0)] + wE[q(1)]. w is the electrostatic
 # coupling rather than global_λ, which requires s_I(λ) == 1 - s_D(λ).
-function pme_lambda_mesh_weight(scheduler::Union{GROMACSLambdaABFEScheduler, GROMACSLambdaRBFEScheduler}, 
+function pme_lambda_mesh_weight(scheduler::Union{GROMACSLambdaABFEScheduler, GROMACSLambdaRBFEScheduler},
                                 global_λ, ::Val{T}) where T
     for l in 0.0:0.001:1.0
         l0, _, _ = scale_elec_dual(scheduler, l, InsertRole)
@@ -2116,656 +2138,52 @@ function PME_λ(dist_cutoff, atoms, boundary; error_tol=0.0005, order=5,
                scheduler=GROMACSLambdaABFEScheduler(dual=true), λ=0.0, grad_safe=false,
                n_threads::Integer=Threads.nthreads())
     T = typeof(ustrip(dist_cutoff))
-    AT = array_type(atoms)
-    n_atoms = length(atoms)
-    error_tol_T = T(error_tol)
     if !scheduler.dual
         error(" $(scheduler) has dual=false which results in single topology." *
              "PME_λ only works for dual topology. Use a dual GROMACS scheduler, " *
              "or `PME` with different lambda scheduler.")
     end
     mesh_w = pme_lambda_mesh_weight(scheduler, T(λ), Val(T))
-    α = inv(dist_cutoff) * sqrt(-log(2 * error_tol_T))
-    if isnothing(mesh_dims)
-        mesh_dims = pme_params.(box_sides(boundary), α, error_tol_T)
-    else
-        mesh_dims = SVector{3, Int}(mesh_dims)
-    end
-
-    # Unlike `PME`, the per-atom arrays keep the same (state, value, atom) layout on
-    # both CPU and GPU. The batched kernels below are KernelAbstractions kernels that
-    # run on either backend, so there is no CPU-specific memory layout to match.
-    grid_indices = to_device(zeros(Int, 2, 3, n_atoms), AT)
-    grid_fractions = to_device(zeros(T, 2, 3, n_atoms), AT)
-    bsplines_θ = to_device(zeros(T, 2, order * 3, n_atoms), AT)
-    bsplines_dθ = zero(bsplines_θ)
-    # Ordered z/y/x for better memory access. The charge grid is real, so a real to complex
-    # transform is used, which halves the work of the FFTs and of everything else that
-    # touches the reciprocal space grid.
-    charge_grid = to_device(zeros(T, mesh_dims[3], mesh_dims[2], mesh_dims[1], 2), AT)
-    recip_grid = to_device(zeros(Complex{T}, mesh_dims[3] ÷ 2 + 1, mesh_dims[2], mesh_dims[1], 2), AT)
-
-    bsplines_moduli = pme_bspline_moduli(T, order, mesh_dims)
-
-    # The charge is added to the real grid atomically, so no per-thread grid is needed
-    charge_grid_buffer    = nothing
-    # The reciprocal space energy is summed in Float64 where the device supports it
-    recip_conv_buffer     = to_device(zeros(default_float_type_high(AT, T), size(recip_grid)), AT)
-    virial_buffer         = to_device(zeros(T, 2, 3, 3, n_virial_slots), AT)
-    partial_charge_buffer = to_device(zeros(T, 2, n_atoms), AT)
-
-    # The end state charges depend on the scheduler and on each atom's role, so they are
-    # recomputed on the fly rather than cached; see `ewald_pe_forces!` below.
-    pc_sum, pc_abs2_sum = nothing, nothing
-
-    # The grids are stored with the two end states last, which is the layout both FFT libraries
-    # want: transform dims leading and contiguous, batch stride `nz*ny*nx`. Storing them the
-    # other way round is why this used to permute in and out of FFT layout on every evaluation
-    # — and planning over the batch-first layout directly is not an option, since cuFFT's R2C
-    # advanced data layout cannot express `istride=2, idist=1`.
-    if AT <: AbstractGPUArray
-        fft_plan  = plan_rfft(charge_grid, 1:3)
-        bfft_plan = plan_brfft(recip_grid, mesh_dims[3], 1:3)
-    else
-        fft_plan  = plan_rfft(charge_grid, 1:3; flags=FFTW.MEASURE, num_threads=n_threads)
-        bfft_plan = plan_brfft(recip_grid, mesh_dims[3], 1:3; flags=FFTW.MEASURE,
-                               num_threads=n_threads)
-    end
-
-    charge_grid .= zero(T) # Can be overwritten by FFTW.MEASURE
-    recip_grid .= zero(Complex{T})
-
-    bsm_x = to_device(bsplines_moduli[1], AT)
-    bsm_y = to_device(bsplines_moduli[2], AT)
-    bsm_z = to_device(bsplines_moduli[3], AT)
-
-    return PME_λ(dist_cutoff, error_tol_T, order, T(ϵr),
-                 ewald_coulomb_const(coulomb_const, dist_cutoff, T), α, mesh_dims, grid_indices, grid_fractions,
-               bsplines_θ, bsplines_dθ, bsm_x, bsm_y, bsm_z, charge_grid, recip_grid, charge_grid_buffer,
-               recip_conv_buffer, virial_buffer, partial_charge_buffer, pc_sum, pc_abs2_sum, fft_plan, bfft_plan,
-               scheduler, grad_safe, mesh_w)
+    mesh = PME(dist_cutoff, atoms, boundary; error_tol=error_tol, order=order, ϵr=ϵr,
+               coulomb_const=coulomb_const, fixed_charges=fixed_charges, mesh_dims=mesh_dims,
+               scheduler=EndStateScheduler(scheduler, zero(T)), grad_safe=grad_safe,
+               n_threads=n_threads)
+    return pme_λ(mesh, scheduler, mesh_w, pme_λ_charge_sums(mesh, atoms, scheduler))
 end
 
-Base.deepcopy_internal(pme::PME_λ, dict::IdDict) = deepcopy_registered(pme, dict)
+Base.zero(pme::PME_λ) = pme_λ(zero(pme.mesh), pme.scheduler, zero(pme.λ),
+                              (isnothing(pme.pc_sums) ? nothing : map(s -> zero.(s), pme.pc_sums)))
 
-function Base.deepcopy(pme::PME_λ)
-    # 1. Deepcopy standard immutable parameters and CPU buffers
-    dist_cutoff    = pme.dist_cutoff
-    error_tol      = pme.error_tol
-    order          = pme.order
-    ϵr             = pme.ϵr
-    coulomb_const  = pme.coulomb_const
-    α              = pme.α
-    mesh_dims      = pme.mesh_dims
-    pc_sum         = deepcopy(pme.pc_sum)
-    pc_abs2_sum    = deepcopy(pme.pc_abs2_sum)
-    scheduler      = pme.scheduler
-    grad_safe      = pme.grad_safe
-    λ              = pme.λ
+Base.:(==)(a::PME_λ, b::PME_λ) = a.mesh == b.mesh && a.scheduler == b.scheduler && a.λ == b.λ
 
-    # 2. Duplicate GPU/CPU Arrays cleanly via deepcopy or copy
-    grid_indices        = deepcopy(pme.grid_indices)
-    grid_fractions      = deepcopy(pme.grid_fractions)
-    bsplines_θ          = deepcopy(pme.bsplines_θ)
-    bsplines_dθ         = deepcopy(pme.bsplines_dθ)
-    bsplines_moduli_x   = deepcopy(pme.bsplines_moduli_x)
-    bsplines_moduli_y   = deepcopy(pme.bsplines_moduli_y)
-    bsplines_moduli_z   = deepcopy(pme.bsplines_moduli_z)
-    partial_charge_buffer = deepcopy(pme.partial_charge_buffer)
+Base.hash(a::PME_λ, h::UInt) = hash(a.λ, hash(a.scheduler, hash(a.mesh, h)))
 
-    # Critical allocations: Main charge grid and working buffers
-    charge_grid         = deepcopy(pme.charge_grid)
-    charge_grid_buffer  = deepcopy(pme.charge_grid_buffer)
-    recip_grid          = deepcopy(pme.recip_grid)
-    recip_conv_buffer   = deepcopy(pme.recip_conv_buffer)
-    virial_buffer       = deepcopy(pme.virial_buffer)
-
-    if charge_grid isa AbstractGPUArray
-        fft_plan  = plan_rfft(charge_grid, 1:3)
-        bfft_plan = plan_brfft(recip_grid, mesh_dims[3], 1:3)
-    else
-        n_threads = Threads.nthreads()
-        fft_plan  = plan_rfft(charge_grid, 1:3; flags=FFTW.MEASURE, num_threads=n_threads)
-        bfft_plan = plan_brfft(recip_grid, mesh_dims[3], 1:3; flags=FFTW.MEASURE,
-                               num_threads=n_threads)
-    end
-    # FFTW.MEASURE overwrites its input while planning; both grids are scratch, rewritten at the
-    # start of every evaluation, but zero them so a copy is never observed holding junk.
-    charge_grid .= zero(eltype(charge_grid))
-    recip_grid  .= zero(eltype(recip_grid))
-
-    # 4. Return the brand new, isolated PME_λ struct
-    return PME_λ(
-        dist_cutoff, error_tol, order, ϵr, coulomb_const, α, mesh_dims,
-        grid_indices, grid_fractions, bsplines_θ, bsplines_dθ, 
-        bsplines_moduli_x, bsplines_moduli_y, bsplines_moduli_z,
-        charge_grid, recip_grid, charge_grid_buffer,
-        recip_conv_buffer, virial_buffer, partial_charge_buffer, pc_sum, pc_abs2_sum, 
-        fft_plan, bfft_plan, scheduler, grad_safe, λ
-    )
-end
-
-function Base.zero(pme::PME_λ)
-    if pme.charge_grid_buffer isa Vector
-        charge_grid_buffer = zero.(pme.charge_grid_buffer)
-    else
-        charge_grid_buffer = zero_or_nothing(pme.charge_grid_buffer)
-    end
-    return PME_λ(
-        zero(pme.dist_cutoff),
-        zero(pme.error_tol),
-        pme.order,
-        zero(pme.ϵr),
-        zero(pme.coulomb_const),
-        zero(pme.α),
-        pme.mesh_dims,
-        zero(pme.grid_indices),
-        zero(pme.grid_fractions),
-        zero(pme.bsplines_θ),
-        zero(pme.bsplines_dθ),
-        zero(pme.bsplines_moduli_x),
-        zero(pme.bsplines_moduli_y),
-        zero(pme.bsplines_moduli_z),
-        zero(pme.charge_grid),
-        zero(pme.recip_grid),
-        charge_grid_buffer,
-        zero_or_nothing(pme.recip_conv_buffer),
-        zero_or_nothing(pme.virial_buffer),
-        zero_or_nothing(pme.partial_charge_buffer),
-        zero_or_nothing(pme.pc_sum),
-        zero_or_nothing(pme.pc_abs2_sum),
-        pme.fft_plan,
-        pme.bfft_plan,
-        pme.scheduler,
-        pme.grad_safe,
-        zero(pme.λ),
-    )
-end
-
-function Base.:(==)(a::PME_λ, b::PME_λ)
-    return a.dist_cutoff    == b.dist_cutoff    &&
-           a.error_tol      == b.error_tol      &&
-           a.order          == b.order          &&
-           a.ϵr             == b.ϵr             &&
-           a.coulomb_const  == b.coulomb_const  &&
-           a.α              == b.α              &&
-           a.mesh_dims      == b.mesh_dims      &&
-           a.scheduler      == b.scheduler      &&
-           a.grad_safe      == b.grad_safe      &&
-           a.λ              == b.λ
-end
-
-function Base.hash(a::PME_λ, h::UInt)
-    v = hash(a.dist_cutoff, h)
-    v = hash(a.error_tol, v)
-    v = hash(a.order, v)
-    v = hash(a.ϵr, v)
-    v = hash(a.coulomb_const, v)
-    v = hash(a.α, v)
-    v = hash(a.mesh_dims, v)
-    v = hash(a.scheduler, v)
-    v = hash(a.grad_safe, v)
-    v = hash(a.λ, v)
-    return v
-end
-
-@inline function grid_placement_inner_batch!(grid_indices, grid_fractions, coords, recip_box,
-                                       mesh_dims, b, a)
-    @inbounds for d in 1:3
-        t = sum(coords[a] .* SVector(recip_box[1][d], recip_box[2][d], recip_box[3][d]))
-        t = (t - floor(t)) * mesh_dims[d]
-        ti = floor(Int, t)
-        grid_fractions[b, d, a] = t - ti
-        # `t` is below the mesh length, so rounding is the only way `ti` can reach it and
-        # the wrap can be done with a subtraction rather than an integer division
-        grid_indices[b, d, a] = wrap_grid_index(ti, mesh_dims[d])
-    end
-    return grid_indices, grid_fractions
-end
-
-function grid_placement_batch!(grid_indices, grid_fractions, coords, recip_box, mesh_dims, n_threads)
-    backend = get_backend(parent(grid_indices))
-    n_threads_gpu = 128
-
-    n_batches = size(grid_indices, 1)
-    n_atoms   = size(coords, 1)
-
-    kernel! = grid_placement_kernel_batch!(backend, n_threads_gpu)
-    kernel!(grid_indices, grid_fractions, coords, recip_box, mesh_dims; ndrange=(n_batches,n_atoms))
-    return grid_indices, grid_fractions
-end
-
-@kernel function grid_placement_kernel_batch!(grid_indices, grid_fractions, @Const(coords),
-                                        recip_box, mesh_dims)
-    i = @index(Global, Linear)
-    b, a = @index(Global, NTuple)
-    
-    n_batches = size(grid_indices, 1)
-    n_atoms   = size(coords, 1)
-
-    if b <= n_batches && a <= n_atoms
-        grid_placement_inner_batch!(grid_indices, grid_fractions, coords, recip_box, mesh_dims, b,a)
-    end
-end
-
-@inline function update_bsplines_inner_batch!(bsplines_θ::AbstractArray{T, 3}, bsplines_dθ,
-                                        grid_fractions, order, b, a) where T
-    # The first entry of each dimension's block is built up multiplicatively. Keeping it in a
-    # local accumulator rather than repeatedly reading and writing the same array element is
-    # what makes this safe under KernelAbstractions' CPU backend, which vectorises the
-    # workitem loop and otherwise drops all but the last of those updates.
-    @inbounds for j in 1:3
-        o = (j - 1) * order
-        dr = grid_fractions[b, j, a]
-        θ1 = one(T) - dr
-        bsplines_θ[b, o + order, a] = zero(T)
-        bsplines_θ[b, o + 2, a]     = dr
-        bsplines_θ[b, o + 1, a]     = θ1
-        for k in 3:(order-1)
-            d = inv(k - one(T))
-            bsplines_θ[b, o + k, a] = d * dr * bsplines_θ[b, o + k - 1, a]
-            for l in 1:(k-2)
-                bsplines_θ[b, o + k - l, a] = d * (
-                        (dr + l) * bsplines_θ[b, o + k - l - 1, a] +
-                        (k - l - dr) * bsplines_θ[b, o + k - l, a]
-                    )
-            end
-            θ1 *= d * (1 - dr)
-            bsplines_θ[b, o + 1, a] = θ1
-        end
-
-        bsplines_dθ[b, o + 1, a] = -θ1
-        for k in 1:(order-1)
-            bsplines_dθ[b, o + k + 1, a] = bsplines_θ[b, o + k, a] - bsplines_θ[b, o + k + 1, a]
-        end
-        d = inv(order - one(T))
-        bsplines_θ[b, o + order, a] = d * dr * bsplines_θ[b, o + order - 1, a]
-        for l in 1:(order-2)
-            bsplines_θ[b, o + order - l, a] = d * (
-                    (dr + l) * bsplines_θ[b, o + order - l - 1, a] +
-                    (order - l - dr) * bsplines_θ[b, o + order - l, a]
-                )
-        end
-        θ1 *= d * (1 - dr)
-        bsplines_θ[b, o + 1, a] = θ1
-    end
-    return bsplines_θ, bsplines_dθ
-end
-
-# The inner recursion reads and writes the same elements repeatedly, which the KernelAbstractions
-# CPU backend can drop when it vectorises the workitem loop, so run it in a plain loop there
-function update_bsplines_batch!(bsplines_θ::Array, bsplines_dθ, grid_fractions, order, n_threads)
-    n_batches, n_atoms = size(bsplines_θ, 1), size(grid_fractions, 3)
-    @maybe_threads (n_threads > 1) for chunk_i in 1:n_threads
-        for a in chunk_i:n_threads:n_atoms, b in 1:n_batches
-            update_bsplines_inner_batch!(bsplines_θ, bsplines_dθ, grid_fractions, order, b, a)
-        end
-    end
-    return bsplines_θ, bsplines_dθ
-end
-
-function update_bsplines_batch!(bsplines_θ, bsplines_dθ, grid_fractions, order,
-                          n_threads)
-    backend = get_backend(parent(bsplines_θ))
-    n_threads_gpu = 128
-
-    n_batches = size(bsplines_θ, 1)
-    n_atoms   = size(grid_fractions, 3)
-
-    kernel! = update_bsplines_kernel_batch!(backend, n_threads_gpu)
-    kernel!(bsplines_θ, bsplines_dθ, grid_fractions, order; ndrange=(n_batches,n_atoms))
-    return bsplines_θ, bsplines_dθ
-end
-
-@kernel function update_bsplines_kernel_batch!(bsplines_θ, bsplines_dθ, @Const(grid_fractions),
-                                         order)
-    b, a = @index(Global, NTuple)
-    n_batches = size(bsplines_θ, 1)
-    n_atoms   = size(grid_fractions, 3)
-
-    if b <= n_batches && a <= n_atoms
-        update_bsplines_inner_batch!(bsplines_θ, bsplines_dθ, grid_fractions, order, b, a)
-    end
-end
-
-# The state-first grids are addressed by a state `b` plus a linear index `li` over the three
-# mesh axes. Julia removed partial linear indexing, so `A[b, li]` on a 4D array is not a
-# valid two-subscript access: under `@inbounds` it silently computes an unchecked index, and
-# `Atomix.@atomic` bounds checks through its own array wrapper even inside `@inbounds`, which
-# is how the CPU charge grid ended up corrupted. Build the full linear index explicitly.
-@inline batch_linear_index(A, b, li) = li + (b - 1) * size(A, 1) * size(A, 2) * size(A, 3)
-
-# CPU case, each thread has its own grid so the addition does not have to be atomic
-@inline function add_charge_grid_batch!(charge_grid, b, li, cb, ::Val{false})
-    @inbounds charge_grid[batch_linear_index(charge_grid, b, li)] += cb
-    return charge_grid
-end
-
-# GPU case, where all the threads share one grid
-@inline function add_charge_grid_batch!(charge_grid, b, li, cb, ::Val{true})
-    @inbounds Atomix.@atomic :monotonic charge_grid[batch_linear_index(charge_grid, b, li)] += cb
-    return charge_grid
-end
-
-# The per-atom arrays are stored (state, value, atom) on both backends, which is the layout
-# the kernels index, so nothing has to be permuted. A lazy `PermutedDimsArray` cannot be used
-# here: Adapt rebuilds it inside the kernel and its constructor is not GPU-compilable.
-@inline atom_last_batch(A) = A
-
-# GPU version, one thread per (atom, z slice) pair. `order` threads cooperate on each
-# atom, which gives `order` times the parallelism of one thread per atom and makes the
-# threads of an atom write neighboring grid points, as in the OpenMM implementation
-@inline function spread_charge_slice_batch!(charge_grid, grid_indices, bsplines_θ, mesh_dims, order,
-                                      atoms, scheduler, b, i, iz, ::Val{T}) where T
-    q = effective_charge(scheduler, atoms[i], Val(T), T(b-1))
-    nx, ny, nz = mesh_dims[1], mesh_dims[2], mesh_dims[3]
-    @inbounds begin
-        x0index, y0index, z0index = grid_indices[b, 1, i], grid_indices[b, 2, i], grid_indices[b, 3, i]
-        zindex = wrap_grid_index(z0index + iz, nz)
-        qz = q * bsplines_θ[b, 2*order+iz+1, i]
-        for ix in 0:(order-1)
-            xbase = wrap_grid_index(x0index + ix, nx) * ny * nz
-            qzx = qz * bsplines_θ[b, ix+1, i]
-            for iy in 0:(order-1)
-                ybase = xbase + wrap_grid_index(y0index + iy, ny) * nz
-                cb = qzx * bsplines_θ[b, order+iy+1, i]
-                add_charge_grid_batch!(charge_grid, b, ybase + zindex + 1, cb, Val(true))
-            end
-        end
-    end
-    return charge_grid
-end
-
-function spread_charge_batch!(charge_grid::AbstractArray{T, 4}, buffer, grid_indices,
-                        bsplines_θ, mesh_dims, order, atoms, scheduler, n_threads) where T
-    backend = get_backend(charge_grid)
-    n_threads_gpu = 128
-
-    n_atoms = length(atoms)*order
-    n_batches = size(charge_grid, 4)
-
-    kernel! = spread_charge_kernel_batch!(backend, n_threads_gpu)
-    charge_grid .= zero(T)
-    kernel!(charge_grid, grid_indices, bsplines_θ, mesh_dims, order, atoms, scheduler, Val(T);
-            ndrange=(n_batches,n_atoms))
-    return charge_grid
-end
-
-@kernel function spread_charge_kernel_batch!(charge_grid_real, @Const(grid_indices), @Const(bsplines_θ),
-                                       mesh_dims, order, atoms, scheduler, ::Val{T}) where T
-    b, a = @index(Global, NTuple)
-    n_batches = size(charge_grid_real, 4)
-    n_atoms = length(atoms)*order
-
-    if b <= n_batches && a <= n_atoms
-        i, iz1 = fldmod1(a, order)
-        spread_charge_slice_batch!(charge_grid_real, grid_indices, bsplines_θ, mesh_dims, order, atoms,
-                             scheduler, b, i, iz1-1, Val(T))
-    end
-end
-
-@inline function recip_conv_inner_batch!(vir_nou, recip_grid::AbstractArray{Complex{T}, 4}, bsm_x,
-                           bsm_y, bsm_z, recip_box, mesh_dims, energy_units, f_div_ϵr, spectrum,
-                           boxfactor, b, kx, ky, kz, ::Val{needs_vir},
-                           ::Val{atomic}, slot=1) where {T, needs_vir, atomic}
-    factor = spectrum.factor
-    if iszero(kx) && iszero(ky) && iszero(kz)
-        return zero(T) * energy_units
-    end
-    nx, ny, nz = mesh_dims
-    maxkx, maxky, maxkz = T(0.5)*(nx+1), T(0.5)*(ny+1), T(0.5)*(nz+1)
-    # The real to complex transform only keeps the modes with kz up to nz/2, and each of
-    # them stands for both k and -k of the full mesh apart from the two, or one when nz is
-    # odd, that are their own conjugate
-    weight = (iszero(kz) || 2*kz == nz ? one(T) : T(2))
-    @inbounds begin
-        mx = (kx < maxkx ? kx : kx - nx)
-        mhx = mx * recip_box[1][1]
-        bx = boxfactor * bsm_x[kx+1]
-        my = (ky < maxky ? ky : ky - ny)
-        mhy = mx * recip_box[2][1] + my * recip_box[2][2]
-        by = bsm_y[ky+1]
-        mz = (kz < maxkz ? kz : kz - nz)
-        mhz = mx * recip_box[3][1] + my * recip_box[3][2] + mz * recip_box[3][3]
-        d1, d2 = reim(recip_grid[kz+1, ky+1, kx+1, b])
-        m2 = mhx^2 + mhy^2 + mhz^2
-        bz = bsm_z[kz+1]
-        denom = m2 * bx * by * bz
-        c  = exp(-factor * m2)
-        eterm = f_div_ϵr * c / denom
-        eterm_nou = ustrip(energy_units, eterm)
-        recip_grid[kz+1, ky+1, kx+1, b] = Complex(d1*eterm_nou, d2*eterm_nou)
-        struct2 = weight * (d1^2 + d2^2)
-
-        if needs_vir
-            # V*P_k = E_k * [I - 2(1 + factor*m2) * (m ⊗ m) / m2], symmetric by construction.
-            Ek = eterm * struct2
-            invm2 = one(T) / m2
-            coeff = 2*one(T) * (one(T) + factor*m2) * invm2
-            gxx = 1 - coeff*mhx*mhx
-            gxy =   - coeff*mhx*mhy
-            gxz =   - coeff*mhx*mhz
-            gyy = 1 - coeff*mhy*mhy
-            gyz =   - coeff*mhy*mhz
-            gzz = 1 - coeff*mhz*mhz
-            G = SMatrix{3, 3, T}(gxx, gxy, gxz,
-                                 gxy, gyy, gyz,
-                                 gxz, gyz, gzz)
-            Ek_nou = ustrip(energy_units, Ek)
-            if atomic
-                for d1 in 1:3
-                    for d2 in 1:3
-                        Atomix.@atomic :monotonic vir_nou[b, d1, d2, slot] += Ek_nou * G[d1, d2]
-                    end
-                end
-            else
-                for d1 in 1:3, d2 in 1:3
-                    vir_nou[b, d1, d2] += Ek_nou * G[d1, d2]
-                end
-            end
-        end
-    end
-    return eterm * struct2
-end
-
-function recip_conv_batch!(vir, buffer_virial, recip_grid::AbstractArray{Complex{T}, 4}, buffer, bsm_x,
-                     bsm_y, bsm_z, recip_box, f_div_ϵr, α, mesh_dims, boundary, energy_units,
-                     n_threads, ::Val{needs_vir}, ::Val{needs_pe}, λ) where {T, needs_vir, needs_pe}
-    if needs_vir
-        buffer_virial .= zero(T)
-    end
-    spectrum = GaussianSpectrum(α, T)
-    boxfactor = T(π) * volume(boundary)
-    backend = get_backend(recip_grid)
-    n_threads_gpu = 256
-
-    n_batches = size(recip_grid, 4)
-    len_recipg = Int(length(recip_grid)/n_batches)
-
-    kernel! = recip_conv_kernel_batch!(backend, n_threads_gpu)
-    kernel!(buffer_virial, buffer, recip_grid, bsm_x, bsm_y, bsm_z, recip_box, mesh_dims,
-            energy_units, f_div_ϵr, spectrum, boxfactor, Val(needs_vir), Val(needs_pe);
-            ndrange=(n_batches, len_recipg))
-    if needs_vir
-        # The mesh sums both k and -k, so the virial needs the same 1/2 as the energy.
-        vir_slots = dropdims(sum(from_device(buffer_virial); dims=4); dims=4)
-        vir .+= dropdims(sum((vir_slots .* energy_units / 2) .* (1-λ,λ), dims=1), dims=1)
-    end
-    # The energy is discarded when only forces are wanted, in which case the reduction
-    # over the whole mesh, and the device synchronisation it forces, can be skipped
-    needs_pe || return zero(T) * energy_units
-    return sum(vec(sum(buffer, dims=[1,2,3])) * energy_units / 2 .* (1-λ,λ))
-end
-
-# One thread per grid point, indexed so that neighboring threads touch neighboring grid
-# points. `recip_grid` is stored z fastest, so z has to be the fastest varying index of
-# the launch as well.
-@kernel function recip_conv_kernel_batch!(vir, esum_arr, recip_grid, @Const(bsm_x), @Const(bsm_y),
-                                    @Const(bsm_z), recip_box, mesh_dims, energy_units,
-                                    f_div_ϵr, spectrum, boxfactor, ::Val{needs_vir},
-                                    ::Val{needs_pe}) where {needs_vir, needs_pe}
-    b, li = @index(Global, NTuple)
-
-    n_batches = size(recip_grid, 4)
-    len_recipg = Int(length(recip_grid)/n_batches)
-
-    if b <= n_batches && li <= len_recipg
-        nzh = size(recip_grid, 1)
-        i0 = li - 1
-        kz, r = i0 % nzh, i0 ÷ nzh
-        ky, kx = r % mesh_dims[2], r ÷ mesh_dims[2]
-        esum = recip_conv_inner_batch!(vir, recip_grid, bsm_x, bsm_y, bsm_z, recip_box, mesh_dims,
-                                 energy_units, f_div_ϵr, spectrum, boxfactor, b,
-                                 kx, ky, kz, Val(needs_vir), Val(true),
-                                 virial_slot(li, size(vir, 4)))
-        if needs_pe
-            @inbounds esum_arr[batch_linear_index(esum_arr, b, li)] = ustrip(energy_units, esum)
-        end
-    end
-end
-
-# GPU version, one thread per (atom, z slice) pair as for the charge spreading. Each of
-# the `order` threads of an atom accumulates a partial force over its own z slice and
-# adds it atomically, which gives `order` times the parallelism of one thread per atom
-# and makes the threads of an atom read neighboring grid points.
-@inline function interpolate_force_slice_batch!(Fs_flat, charge_grid, grid_indices, bsplines_θ,
-                            bsplines_dθ, recip_box, mesh_dims, order, unit_scale, atoms,
-                            scheduler, ::Val{T}, b, i, iz) where T
-    nx, ny, nz = mesh_dims
-    fx, fy, fz = zero(T), zero(T), zero(T)
-    @inbounds begin
-        q = effective_charge(scheduler, atoms[i], Val(T), T(b-1))
-        x0index, y0index, z0index = grid_indices[b, 1, i], grid_indices[b, 2, i], grid_indices[b, 3, i]
-        zindex = wrap_grid_index(z0index + iz, nz)
-        tz, dtz = bsplines_θ[b, 2*order+iz+1, i], bsplines_dθ[b, 2*order+iz+1, i]
-        for ix in 0:(order-1)
-            xbase = wrap_grid_index(x0index + ix, nx) * ny * nz
-            tx, dtx = bsplines_θ[b, ix+1, i], bsplines_dθ[b, ix+1, i]
-            for iy in 0:(order-1)
-                ybase = xbase + wrap_grid_index(y0index + iy, ny) * nz
-                ty, dty = bsplines_θ[b, order+iy+1, i], bsplines_dθ[b, order+iy+1, i]
-                gridvalue = charge_grid[batch_linear_index(charge_grid, b, ybase + zindex + 1)]
-                fx += dtx * ty * tz * gridvalue
-                fy += tx * dty * tz * gridvalue
-                fz += tx * ty * dtz * gridvalue
-            end
-        end
-        # `Fs_flat` reinterprets the force vectors as raw numbers in the force units, since
-        # atomics do not work on the unitful static vectors. `recip_box` is stripped of its
-        # units on the host for the same reason, with `unit_scale` putting them back.
-        f1 = q * (fx*nx*recip_box[1][1])
-        f2 = q * (fx*nx*recip_box[2][1] + fy*ny*recip_box[2][2])
-        f3 = q * (fx*nx*recip_box[3][1] + fy*ny*recip_box[3][2] + fz*nz*recip_box[3][3])
-        Atomix.@atomic :monotonic Fs_flat[b, 3*(i-1)+1] -= unit_scale * f1
-        Atomix.@atomic :monotonic Fs_flat[b, 3*(i-1)+2] -= unit_scale * f2
-        Atomix.@atomic :monotonic Fs_flat[b, 3*(i-1)+3] -= unit_scale * f3
-    end
-    return Fs_flat
-end
-
-function interpolate_force_batch!(Fs, charge_grid::AbstractArray{T, 4}, grid_indices, bsplines_θ,
-                            bsplines_dθ, recip_box, mesh_dims, order, energy_units, atoms,
-                            scheduler, n_threads, λ) where T
-    backend = get_backend(Fs)
-    AT = array_type(atoms)
-    n_threads_gpu = 128
-    force_units = unit(zero(eltype(eltype(Fs))))
-    recip_box_nou = map(v -> ustrip.(v), recip_box)
-    unit_scale = T(ustrip(force_units,
-                          oneunit(T) * unit(eltype(eltype(recip_box))) * energy_units))
-
-    n_atoms = length(atoms)*order
-    n_batches = size(charge_grid, 4)
-    Fs_flat = KernelAbstractions.zeros(backend, T, n_batches, length(atoms) * 3)
-
-    kernel! = interpolate_force_kernel_batch!(backend, n_threads_gpu)
-    kernel!(Fs_flat, charge_grid, grid_indices, bsplines_θ, bsplines_dθ, recip_box_nou,
-            mesh_dims, order, unit_scale, atoms, scheduler, Val(T);
-            ndrange=(n_batches, n_atoms))
-    
-    f_sum = dropdims(sum(Fs_flat .* (1-λ, λ), dims=1),dims=1)
-    Fs .+= reinterpret(SVector{3, T}, f_sum) .* force_units
-
-    return Fs
-end
-
-@kernel function interpolate_force_kernel_batch!(Fs_flat, @Const(charge_grid), @Const(grid_indices),
-                        @Const(bsplines_θ), @Const(bsplines_dθ), recip_box, mesh_dims, order,
-                        unit_scale, @Const(atoms), scheduler, ::Val{T}) where T
-    b, ti = @index(Global, NTuple)
-    n_batches = size(charge_grid, 4)
-    n_atoms = length(atoms)*order
-
-    if b <= n_batches && ti <= n_atoms
-        i, iz1 = fldmod1(ti, order)
-        interpolate_force_slice_batch!(Fs_flat, charge_grid, grid_indices, bsplines_θ,
-                    bsplines_dθ, recip_box, mesh_dims, order, unit_scale, atoms, scheduler,
-                    Val(T), b, i, iz1-1)
-    end
-end
-
+#=
+The two end states are computed one after the other on the mesh of `PME`, with the charges of
+each. The energy, the forces and the virial of the mesh are all proportional to the Coulomb
+constant, so each state is weighted by scaling it.
+=#
 function ewald_pe_forces!(Fs, vir, inter::PME_λ{T}, atoms, coords, boundary, force_units,
                           energy_units, ::Val{needs_vir}, calculate_forces=true,
                           ::Val{needs_pe}=Val(true), ::Val{TH}=Val(Float64);
                           n_threads::Integer=Threads.nthreads()) where {T, TH, needs_vir, needs_pe}
-    n_thr = (inter.grad_safe ? 1 : n_threads) # Enzyme error with multiple threads
-    order, ϵr, α, mesh_dims, λ = inter.order, inter.ϵr, inter.α, inter.mesh_dims, inter.λ
-    V = volume(boundary)
-    f_div_ϵr = inter.coulomb_const / ϵr
-
-    recip_box = invert_box_vectors(boundary)
-    grid_indices, grid_fractions = atom_last_batch(inter.grid_indices), atom_last_batch(inter.grid_fractions)
-    bsplines_θ, bsplines_dθ = atom_last_batch(inter.bsplines_θ), atom_last_batch(inter.bsplines_dθ)
-    charge_grid, recip_grid = inter.charge_grid, inter.recip_grid
-    grid_placement_batch!(grid_indices, grid_fractions, coords, recip_box, mesh_dims, n_thr)
-    update_bsplines_batch!(bsplines_θ, bsplines_dθ, grid_fractions, order, n_thr)
-    spread_charge_batch!(charge_grid, inter.charge_grid_buffer, grid_indices,
-                    bsplines_θ, mesh_dims, order, atoms, inter.scheduler,
-                    Molly.n_spread_threads(n_thr))
-
-    Molly.grad_safe_fft!(charge_grid, recip_grid, inter.fft_plan)
-
-    reciprocal_space_E = Molly.recip_conv_batch!(vir, inter.virial_buffer, recip_grid,
-                    inter.recip_conv_buffer, inter.bsplines_moduli_x, inter.bsplines_moduli_y,
-                    inter.bsplines_moduli_z, recip_box, f_div_ϵr, α, mesh_dims, boundary,
-                    energy_units, n_thr, Val(needs_vir), Val(needs_pe), λ)
-
-    # The backward transform is only needed for the forces
-    if calculate_forces
-        Molly.grad_safe_bfft!(charge_grid, recip_grid, inter.bfft_plan)
-        Molly.interpolate_force_batch!(Fs, charge_grid, grid_indices, bsplines_θ,
-                            bsplines_dθ, recip_box, mesh_dims, order, energy_units, atoms,
-                            inter.scheduler, n_thr, λ)
-    end
-
-    if needs_pe || needs_vir
-        if isnothing(inter.pc_sum) || inter.grad_safe
-            atoms_cpu = from_device(atoms)
-            cA = [effective_charge(inter.scheduler, atom, Val(T), T(0)) for atom in atoms_cpu]
-            cB = [effective_charge(inter.scheduler, atom, Val(T), T(1)) for atom in atoms_cpu]
-            pc_sum      = (sum_float_type(identity, TH, cA), sum_float_type(identity, TH, cB))
-            pc_abs2_sum = (sum_float_type(abs2, TH, cA), sum_float_type(abs2, TH, cB))
-        else
-            pc_sum, pc_abs2_sum = TH.(inter.pc_sum), TH.(inter.pc_abs2_sum)
-        end
-        f_h, α_h, V_h = TH(f_div_ϵr), TH(α), TH(V)
-        factor1 = -f_h * TH(π) / (2 * V_h * α_h^2)
-        factor2 = -f_h * α_h / sqrt(TH(π))
-        charge_E = factor1 .* (pc_sum .^ 2)
-        self_E   = (factor2 .* pc_abs2_sum) .+ charge_E
-        λ_weights = (1 - TH(λ), TH(λ))
-        self_E_scalar = self_E ⋅ λ_weights
-
-        if needs_vir
-            # Since charge_E = -A/V, affine box differentiation gives W = charge_E * I.
-            charge_E_scalar = charge_E ⋅ λ_weights
-            vir .+= charge_E_scalar .* I(3)
-        end
+    mesh, w = inter.mesh, inter.λ
+    sums_0, sums_1 = (isnothing(inter.pc_sums) ? ((nothing, nothing), (nothing, nothing)) :
+                                                 inter.pc_sums)
+    pe = zero(TH) * energy_units
+    for (λ_end, w_end, sums) in ((zero(T), 1 - w, sums_0), (one(T), w, sums_1))
+        iszero(w_end) && continue
+        mesh_end = replace_fields(mesh, (coulomb_const=w_end * mesh.coulomb_const,
+                                  scheduler=EndStateScheduler(inter.scheduler, λ_end),
+                                  pc_sum=sums[1], pc_abs2_sum=sums[2]))
+        pe_end = ewald_pe_forces!(Fs, vir, mesh_end, atoms, coords, boundary, force_units,
+                                  energy_units, Val(needs_vir), calculate_forces, Val(needs_pe),
+                                  Val(TH); n_threads=n_threads)
         if needs_pe
-            return reciprocal_space_E + self_E_scalar
+            pe += pe_end
         end
     end
-    return nothing
+    return (needs_pe ? pe : nothing)
 end
 
 # The number of threads a PME on CPU was set up for, which sets the size of its buffers
@@ -2803,22 +2221,9 @@ mesh_conversion_kwargs(c, m::PME) = (order=m.order,)
 # α is converted rather than found again from the converted `error_tol`
 converted_split(c, m_new, m::PME) = replace_fields(m_new, (split=convert_component(c, m.split),))
 
-# The λ field holds the mesh weight rather than λ, so it is kept from the original
+# The weight of the end states is kept from the original
 function convert_component(c::SystemConversion, pme::PME_λ)
-    pme_new = PME_λ(
-        convert_component(c, pme.dist_cutoff),
-        c.atoms,
-        c.boundary;
-        error_tol=convert_component(c, pme.error_tol),
-        order=pme.order,
-        ϵr=convert_component(c, pme.ϵr),
-        coulomb_const=convert_component(c, pme.coulomb_const),
-        fixed_charges=false,
-        mesh_dims=pme.mesh_dims,
-        scheduler=convert_component(c, pme.scheduler),
-        grad_safe=c.grad_safe,
-        n_threads=pme_n_threads(pme),
-    )
-    return replace_fields(pme_new, (α=convert_component(c, pme.α),
-                                    λ=convert_component(c, pme.λ)))
+    mesh, scheduler = convert_component(c, pme.mesh), convert_component(c, pme.scheduler)
+    return pme_λ(mesh, scheduler, convert_component(c, pme.λ),
+                 pme_λ_charge_sums(mesh, c.atoms, scheduler))
 end
