@@ -1198,10 +1198,10 @@ function EnzymeRules.augmented_primal(config::RevConfig,
                                       mesh_dims::Annotation, energy_units::Annotation,
                                       f_div_ϵr::Annotation, factor::Annotation,
                                       boxfactor::Annotation, needs_vir::Const,
-                                      needs_pe::Const) where {RT}
+                                      needs_pe::Const, zero_grid::Annotation) where {RT}
     func.val(buffer_virial.val, buffer.val, recip_grid.val, bsm_x.val, bsm_y.val, bsm_z.val,
              recip_box.val, mesh_dims.val, energy_units.val, f_div_ϵr.val, factor.val,
-             boxfactor.val, needs_vir.val, needs_pe.val)
+             boxfactor.val, needs_vir.val, needs_pe.val, zero_grid.val)
     return EnzymeRules.AugmentedReturn{EnzymeRules.primal_type(config, RT),
                                        EnzymeRules.shadow_type(config, RT),
                                        Nothing}(nothing, nothing, nothing)
@@ -1214,8 +1214,10 @@ function EnzymeRules.reverse(config::RevConfig, func::Const{typeof(Molly.recip_c
                              mesh_dims::Annotation, energy_units::Annotation,
                              f_div_ϵr::Annotation, factor::Annotation,
                              boxfactor::Annotation, needs_vir::Const{Val{NV}},
-                             needs_pe::Const) where {RT, NV}
+                             needs_pe::Const, zero_grid::Annotation) where {RT, NV}
     NV && error("gradients through the virial are not implemented on the GPU")
+    # Only the tiled spreading of ESP, which has no gradients, has the convolution zero a grid
+    isnothing(zero_grid.val) || error("gradients through the tiled spreading are not implemented")
     drg = whole_shadow(recip_grid)
     if !isnothing(drg)
         dbuf = whole_shadow(buffer)
@@ -1231,7 +1233,7 @@ function EnzymeRules.reverse(config::RevConfig, func::Const{typeof(Molly.recip_c
     return (nothing, nothing, nothing, nothing, nothing, nothing,
             zero_cotangent(recip_box), zero_cotangent(mesh_dims),
             zero_cotangent(energy_units), zero_cotangent(f_div_ϵr), zero_cotangent(factor),
-            zero_cotangent(boxfactor), nothing, nothing)
+            zero_cotangent(boxfactor), nothing, nothing, nothing)
 end
 
 # Force interpolation: the primal gathers from the grid and scatters into the forces, so the
@@ -1295,10 +1297,14 @@ function EnzymeRules.augmented_primal(config::RevConfig,
                                       bsplines_dθ::Annotation, recip_box::Annotation,
                                       mesh_dims::Annotation, order::Annotation,
                                       unit_scale::Annotation, atoms::Annotation,
-                                      scheduler::Annotation, TV::Const) where {RT}
+                                      scheduler::Annotation, TV::Const,
+                                      atom_order::Annotation, window::Annotation,
+                                      coords::Annotation,
+                                      recip_box_place::Annotation) where {RT}
     func.val(Fs.val, charge_grid.val, grid_indices.val, bsplines_θ.val, bsplines_dθ.val,
              recip_box.val, mesh_dims.val, order.val, unit_scale.val, atoms.val,
-             scheduler.val, TV.val)
+             scheduler.val, TV.val, atom_order.val, window.val, coords.val,
+             recip_box_place.val)
     return EnzymeRules.AugmentedReturn{EnzymeRules.primal_type(config, RT),
                                        EnzymeRules.shadow_type(config, RT),
                                        Nothing}(nothing, nothing, nothing)
@@ -1311,7 +1317,13 @@ function EnzymeRules.reverse(config::RevConfig,
                              bsplines_dθ::Annotation, recip_box::Annotation,
                              mesh_dims::Annotation, order::Annotation,
                              unit_scale::Annotation, atoms::Annotation,
-                             scheduler::Annotation, TV::Const{Val{T}}) where {RT, T}
+                             scheduler::Annotation, TV::Const{Val{T}},
+                             atom_order::Annotation, window::Annotation,
+                             coords::Annotation, recip_box_place::Annotation) where {RT, T}
+    # The weights are read from the per-atom arrays, as only ESP computes them in the kernel
+    if !(window.val isa Molly.StoredWeights) || !isnothing(coords.val)
+        error("gradients through the tiled interpolation are not implemented")
+    end
     dFs = whole_shadow(Fs)
     if !isnothing(dFs)
         dcg, dθ = whole_shadow(charge_grid), whole_shadow(bsplines_θ)
@@ -1328,7 +1340,8 @@ function EnzymeRules.reverse(config::RevConfig,
     end
     return (nothing, nothing, nothing, nothing, nothing, zero_cotangent(recip_box),
             zero_cotangent(mesh_dims), zero_cotangent(order), zero_cotangent(unit_scale),
-            nothing, zero_cotangent(scheduler), nothing)
+            nothing, zero_cotangent(scheduler), nothing, nothing, nothing, nothing,
+            zero_cotangent(recip_box_place))
 end
 
 # Applying force units

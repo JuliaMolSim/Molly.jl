@@ -199,6 +199,22 @@ end
         F = from_device(forces(sys; n_threads=1))
         @test abs(E - E_ref) < tol * abs(E_ref)
         @test sqrt(sum(sum(abs2, Float64.(F[i]) .- F_ref[i]) for i in 1:n_atoms)) < tol * F_norm
+        # Another order of the atoms for the tiled spreading on the GPU
+        if AT <: AbstractGPUArray
+            F_mesh = from_device(AtomsCalculators.forces(sys, esp; n_threads=1))
+            rev = (reorder_seq=to_device(Int32.(n_atoms:-1:1), AT), step_n_preprocessed=0)
+            F_rev = from_device(AtomsCalculators.forces(sys, esp; n_threads=1, buffers=rev))
+            @test sqrt(sum(sum(abs2, F_rev[i] .- F_mesh[i]) for i in 1:n_atoms)) <
+                  (T == Float32 ? 1e-5 : 1e-7) * F_norm
+            # The tiled spreading relies on the convolution zeroing the charge grid, also in
+            #   a call for the energy only
+            @test all(iszero, from_device(esp.charge_grid))
+            @test potential_energy(sys; n_threads=1) ≈ E rtol=1e-5
+            @test all(iszero, from_device(esp.charge_grid))
+            F_again = from_device(AtomsCalculators.forces(sys, esp; n_threads=1, buffers=rev))
+            @test sqrt(sum(sum(abs2, F_again[i] .- F_rev[i]) for i in 1:n_atoms)) <
+                  (T == Float32 ? 1e-6 : 1e-12) * F_norm
+        end
     end
 
     # Pair, exclusion and mesh terms together, set up from a file
@@ -220,6 +236,27 @@ end
                    sum(sum(abs2, f) for f in F_pme)) < 1e-4
         @test isapprox(potential_energy(sys_esp), potential_energy(sys_pme); rtol=1e-5)
 
+        # ESP spreads in the atom order of the tiled pairwise kernels once there is one
+        if AT <: AbstractGPUArray
+            esp = only(filter(g -> g isa ESP, collect(values(sys_esp.general_inters))))
+            rel_diff(F, G) = sqrt(sum(sum(abs2, F[i] .- G[i]) for i in eachindex(G)) /
+                                  sum(sum(abs2, g) for g in G))
+            buffers = Molly.init_buffers!(sys_esp, 1)
+            @test isnothing(Molly.tiled_atom_order(buffers))
+            fs = Molly.zero_forces(sys_esp)
+            Molly.forces!(fs, sys_esp, find_neighbors(sys_esp), 0, buffers, Val(false))
+            @test rel_diff(from_device(fs), F_esp) < 1e-5
+            @test sort(from_device(Molly.tiled_atom_order(buffers))) == 1:length(sys_esp)
+            F_order = from_device(AtomsCalculators.forces(sys_esp, esp; buffers=buffers))
+            F_identity = from_device(AtomsCalculators.forces(sys_esp, esp))
+            @test rel_diff(F_order, F_identity) < 1e-5
+            # Rebuilds of the order during a simulation, where ESP runs alongside the pairwise
+            #   kernels
+            sys_sim, sys_sim_pme = deepcopy(sys_esp), deepcopy(sys_pme)
+            simulate!(sys_sim, VelocityVerlet(dt=0.0005), 20)
+            simulate!(sys_sim_pme, VelocityVerlet(dt=0.0005), 20)
+            @test isapprox(potential_energy(sys_sim), potential_energy(sys_sim_pme); rtol=1e-4)
+        end
     end
 
     # The virial is minus the strain derivative of the energy
@@ -267,6 +304,36 @@ end
         F_native = from_device(forces(sys_native; n_threads=1))
         @test sqrt(sum(sum(abs2, F_conv[i] .- F_native[i]) for i in 1:n_atoms)) <
               (T == Float32 ? 1e-6 : 1e-12) * F_norm
+    end
+end
+
+@testset "ESP tiled spreading on small meshes" begin
+    # On a mesh not much larger than the window, the reference point of a block, the offset
+    #   from it and the position in the window can sum to more than one mesh length. The
+    #   tiled kernel runs here on the CPU backend of KernelAbstractions, into a grid with room
+    #   past the mesh that has to stay empty, and is compared with the general path.
+    T = Float32
+    for (n, P, L) in ((8, 8, 2.0), (10, 8, 2.4), (12, 10, 2.4))
+        boundary = CubicBoundary(T(L))
+        rng = Xoshiro(5)
+        n_atoms = 400
+        coords = [SVector{3}(rand(rng, T, 3) .* T(L)) for _ in 1:n_atoms]
+        atoms = [Atom(charge=T(iseven(i) ? 1 : -1), mass=one(T)) for i in 1:n_atoms]
+        esp = ESP(T(0.9), atoms, boundary; width=P, mesh_dims=(n, n, n), error_tol=1e-3,
+                  n_threads=1)
+        recip_box = Molly.invert_box_vectors(boundary)
+        grid = zeros(T, n^3 + 4 * n^2)
+        Molly.spread_charge_tiled!(grid, nothing, esp.mesh_dims, P, atoms, esp.scheduler,
+                                   Val(T), esp.window, coords, recip_box; q_max=1.0,
+                                   n_threads=64, n_atoms_block=128)
+        @test all(iszero, grid[(n^3 + 1):end])
+        ref = zeros(T, n, n, n)
+        gi, gf = similar(esp.grid_indices), similar(esp.grid_fractions)
+        θ, dθ = similar(esp.weights_θ), similar(esp.weights_dθ)
+        Molly.grid_placement!(gi, gf, coords, recip_box, esp.mesh_dims, 1)
+        Molly.update_weights!(θ, dθ, gf, esp.window, P, 1)
+        Molly.spread_charge!(ref, nothing, gi, θ, esp.mesh_dims, P, atoms, esp.scheduler, 1)
+        @test maximum(abs, grid[1:(n^3)] .- vec(ref)) < 1e-4 * maximum(abs, ref)
     end
 end
 

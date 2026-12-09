@@ -33,7 +33,8 @@ AtomsCalculators.@generate_interface function AtomsCalculators.forces!(fs,
                                             needs_vir=false,
                                             kwargs...)
     vir = (needs_vir ? buffers.virial : nothing)
-    ewald_pe_forces!(fs, vir, sys, inter, Val(needs_vir), Val(false); n_threads=n_threads)
+    ewald_pe_forces!(fs, vir, sys, inter, Val(needs_vir), Val(false); n_threads=n_threads,
+                     buffers=buffers)
     return fs
 end
 
@@ -154,12 +155,16 @@ end
 
 function ewald_pe_forces!(Fs, vir, sys::System{3, <:Any, <:Any, TH}, inter::AbstractEwald,
                           ::Val{needs_vir}, ::Val{needs_pe}=Val(true);
-                          n_threads::Integer=Threads.nthreads()) where {TH, needs_vir, needs_pe}
+                          n_threads::Integer=Threads.nthreads(),
+                          buffers=nothing) where {TH, needs_vir, needs_pe}
     calculate_forces = !isnothing(Fs)
     return ewald_pe_forces!(Fs, vir, inter, sys.atoms, sys.coords, sys.boundary, sys.force_units,
                             sys.energy_units, Val(needs_vir), calculate_forces, Val(needs_pe),
-                            Val(TH); n_threads=n_threads)
+                            Val(TH); n_threads=n_threads, ewald_buffer_kwargs(inter, buffers)...)
 end
+
+# Keyword arguments that an interaction takes from the buffers of the force calculation
+ewald_buffer_kwargs(inter, buffers) = (;)
 
 @inline sum_float_type(f, ::Type{T}, v::AbstractVector{T}) where {T} = sum(f, v)
 @inline sum_float_type(f, ::Type{T}, v) where {T} = sum(f ∘ T, v)
@@ -374,15 +379,25 @@ Base.zero(s::GaussianSplit) = GaussianSplit(zero(s.α))
 struct BSplines end
 
 #=
-A particle mesh method for long range electrostatics, such as [`PME`](@ref). The methods
-differ in their split of the Coulomb interaction `split` and in the window that spreads the
-charges onto the mesh, `window`. `order` is the number of grid points the
-window covers in each dimension.
-`weights_θ` and `weights_dθ` hold the window weights of each atom and their derivatives,
-and `moduli_x`, `moduli_y` and `moduli_z` the squared moduli of the Fourier transform of
-the window on the mesh, by which the convolution divides.
+A particle mesh method for the long range electrostatics, the type behind `PME` and `ESP`.
+Each spreads the charges onto a mesh, convolves the mesh with the long range part of the
+Coulomb interaction by FFT, and interpolates the potential back to the atoms.
+
+The methods differ in two fields:
+- `split`, how 1/r is split into a short range part, computed pairwise, and a long range
+  part, computed on the mesh: `GaussianSplit` (erfc) for PME, the prolate split for ESP;
+- `window`, the function that spreads a charge over `order` grid points in each dimension:
+  `BSplines` for PME, `ProlateWindow` for ESP.
+The rest is shared. `weights_θ` and `weights_dθ` hold the window weights of each atom and
+their derivatives, and `moduli_x`, `moduli_y` and `moduli_z` the squared moduli of the
+transform of the window on the mesh, which the convolution divides by.
+
+Two fields are only used by the tiled spreading on the GPU, see `spreads_tiled`, and are
+`nothing` otherwise: `q_max`, a bound on the charges that sets the fixed-point scale, and
+`potential_grid`, a grid for the backward transform, so that the convolution can zero
+`charge_grid` for the next spreading.
 =#
-struct MeshEwald{T, D, K, S, W, I, M, BM, C, RG, CB, RB, VB, P, F, B, SCH} <:
+struct MeshEwald{T, D, K, S, W, I, M, BM, C, RG, PG, CB, RB, VB, P, F, B, SCH, QM} <:
         AbstractEwald
     dist_cutoff::D
     error_tol::T
@@ -401,6 +416,7 @@ struct MeshEwald{T, D, K, S, W, I, M, BM, C, RG, CB, RB, VB, P, F, B, SCH} <:
     moduli_z::BM
     charge_grid::C
     recip_grid::RG
+    potential_grid::PG
     charge_grid_buffer::CB
     recip_conv_buffer::RB
     virial_buffer::VB
@@ -410,6 +426,7 @@ struct MeshEwald{T, D, K, S, W, I, M, BM, C, RG, CB, RB, VB, P, F, B, SCH} <:
     bfft_plan::B
     scheduler::SCH
     grad_safe::Bool
+    q_max::QM
 end
 
 @doc raw"""
@@ -529,11 +546,17 @@ function pme_charge_sums(atoms, scheduler, T, TH)
     return sum(TH, partial_charges), sum(abs2 ∘ TH, partial_charges)
 end
 
+# The largest magnitude of the charges, which sets the fixed-point scale of the tiled
+#   spreading
+max_abs_charge(atoms, scheduler, T) = maximum(atom -> abs(effective_charge(scheduler, atom, Val(T))),
+                                              from_device(atoms); init=zero(T))
+
 function update_charges(inter::MeshEwald, atoms)
     isnothing(inter.pc_sum) && return inter
     T = typeof(inter.error_tol)
     pc_sum, pc_abs2_sum = pme_charge_sums(atoms, inter.scheduler, T, typeof(inter.pc_sum))
-    return replace_fields(inter, (pc_sum=pc_sum, pc_abs2_sum=pc_abs2_sum))
+    q_max = (isnothing(inter.q_max) ? nothing : max_abs_charge(atoms, inter.scheduler, T))
+    return replace_fields(inter, (pc_sum=pc_sum, pc_abs2_sum=pc_abs2_sum, q_max=q_max))
 end
 
 function PME(dist_cutoff, atoms, boundary; error_tol=default_ewald_error_tol, order=5,
@@ -620,8 +643,9 @@ function PME(dist_cutoff, atoms, boundary; error_tol=default_ewald_error_tol, or
     return MeshEwald(dist_cutoff, error_tol_T, order, T(ϵr),
                ewald_coulomb_const(coulomb_const, dist_cutoff, T), GaussianSplit(α), BSplines(),
                mesh_dims, grid_indices, grid_fractions, bsplines_θ, bsplines_dθ, bsm_x, bsm_y,
-               bsm_z, charge_grid, recip_grid, charge_grid_buffer, recip_conv_buffer,
-               virial_buffer, pc_sum, pc_abs2_sum, fft_plan, bfft_plan, scheduler, grad_safe)
+               bsm_z, charge_grid, recip_grid, nothing, charge_grid_buffer, recip_conv_buffer,
+               virial_buffer, pc_sum, pc_abs2_sum, fft_plan, bfft_plan, scheduler, grad_safe,
+               nothing)
 end
 
 function check_mesh_boundary(boundary, name)
@@ -1083,6 +1107,221 @@ end
     end
 end
 
+# Spreads blocks of atoms, in the spatial order `order` (`nothing` for the atom order), into
+#   an Int32 fixed-point tile in shared memory and adds the tile to the mesh. Blocks that do
+#   not fit add to the mesh directly.
+function spread_charge_tiled!(charge_grid, order, mesh_dims, P, atoms, scheduler, ::Val{T},
+                              window, coords, recip_box; q_max, zero_grid::Bool=true,
+                              n_atoms_block::Integer=128, n_threads::Integer=512) where T
+    zero_grid && fill!(charge_grid, zero(T))
+    tile_max = min(8192, spread_tile_fit(P, n_atoms_block, T))
+    kernel! = spread_tiled_kernel!(get_backend(charge_grid), n_threads)
+    n_blocks = cld(length(atoms), n_atoms_block)
+    S = spread_tile_scale(T, q_max, n_atoms_block)
+    launch_kernel!(kernel!, charge_grid, order, SVector{3, Int32}(mesh_dims), Val(P), atoms,
+                   scheduler, Val(T), Val(Int(n_threads)), Val(Int(n_atoms_block)),
+                   Val(Int(tile_max)), S, window, coords, recip_box;
+                   ndrange=n_blocks * n_threads)
+    return charge_grid
+end
+
+#=
+The largest tile, a multiple of 1024 Int32 points (4096 bytes), that fits in 48 KB of shared
+memory with the other shared arrays of `spread_tiled_kernel!`. 48 KB is the most a CUDA
+kernel can allocate statically, and AMD GPUs have 64 KB. Each atom of a block takes
+3 × width window weights, three fractions and a charge, of type `T`, and three Int32
+offsets; the bounding box takes six Int32. The caller caps the tile at 8192 points, so that
+zeroing and adding it stay short.
+=#
+spread_tile_fit(width, n_atoms_block, ::Type{T}) where T =
+    1024 * ((48 * 1024 - n_atoms_block * (sizeof(T) * (3 * width + 4) + 12) - 24) ÷ 4096)
+
+#=
+Whether a backend runs `spread_tiled_kernel!`, which uses 48 KB of shared memory and Int32
+atomics on it, including minimum and maximum. Metal has 32 KB of threadgroup memory, so it
+uses the general spreading.
+=#
+supports_tiled_spreading(backend) = true
+
+# A power of two leaving room for `n_atoms_block` atoms of charge `q_max` on one grid point,
+#   as the window weights are at most one
+spread_tile_scale(::Type{T}, q_max, n_atoms_block) where T =
+    T(exp2(floor(log2(typemax(Int32) / (2 * n_atoms_block * max(q_max, 1e-3))))))
+
+# The offset of a grid index from a reference one, in [-n/2, n/2)
+@inline function grid_offset(g, g0, n)
+    o = g - g0
+    h = n >> 1
+    o = ifelse(o >= h, o - n, o)
+    return ifelse(o < -h, o + n, o)
+end
+
+# The atom at position k of the spreading, from the order of the tiled pairwise kernels,
+#   which is stored as Int32, or the atom order. Widened to `Int` like the other indices
+@inline atom_at(::Nothing, k) = k
+@inline atom_at(order, k) = Int(@inbounds order[k])
+
+@inline grid_wrap(g, n) = ifelse(g >= n, g - n, ifelse(g < 0, g + n, g))
+
+# A grid index wrapped onto the mesh from any distance, as the reference point, the offset
+#   from it and the position in the window or the tile can together exceed one mesh length
+@inline function grid_mod(g, n)
+    r = rem(g, n)
+    return ifelse(r < 0, r + n, r)
+end
+
+#=
+Where the mesh kernels take the placement of an atom on the mesh and its weights from:
+`StoredWeights()` reads them from the per-atom arrays filled before the kernel, such as the
+B-splines of PME, and a window, such as the `ProlateWindow` of ESP, has the kernel compute
+them from the coordinates.
+=#
+struct StoredWeights end
+
+# A weight and its derivative for the interpolation, from the per-atom arrays or, with a
+#   window, from shared memory
+@inline interp_weight(::StoredWeights, θ, dθ, θs, dθs, k, a, c) = (@inbounds (θ[c, k], dθ[c, k]))
+@inline interp_weight(window, θ, dθ, θs, dθs, k, a, c) = (@inbounds (θs[a, c], dθs[a, c]))
+
+# The grid point below the atom at position p (atom i) in each dimension and the fraction
+#   to the next, from `grid_indices` without a window and from the coordinates with one
+@inline function mesh_placement(::StoredWeights, grid_indices, coords, recip_box, mesh_dims, p, i,
+                                ::Type{T}) where T
+    return ((Int32(grid_indices[1, p]), Int32(grid_indices[2, p]), Int32(grid_indices[3, p])),
+            (zero(T), zero(T), zero(T)))
+end
+
+@inline function mesh_placement(window, grid_indices, coords, recip_box, mesh_dims, p, i,
+                                ::Type{T}) where T
+    pl = grid_placement_atom(coords[i], recip_box, mesh_dims, T)
+    return ((Int32(pl[1][2]), Int32(pl[2][2]), Int32(pl[3][2])), (pl[1][1], pl[2][1], pl[3][1]))
+end
+
+#=
+One workgroup of B threads per block of A atoms, which are consecutive in the spatial order,
+so that their windows overlap and cover a small box of grid points. In five phases, each
+over all threads with a `@synchronize` between them:
+1. the placement of each atom relative to the first atom of the block, and its charge;
+2. the window weights of each atom in each dimension, into shared memory;
+3. the bounding box of the offsets, which with the window width is the size of the tile;
+4. each (atom, x, y) row of P points is added to the tile in fixed point, or, if the tile
+   does not fit in shared memory, to the mesh directly;
+5. the nonzero points of the tile are added to the mesh.
+The fixed point makes the additions in shared memory exact and fast; `S` leaves room for A
+atoms on one point.
+=#
+@kernel inbounds=true function spread_tiled_kernel!(charge_grid, order, mesh_dims,
+                        ::Val{P}, atoms, scheduler, ::Val{T}, ::Val{B}, ::Val{A}, ::Val{TILE},
+                        S, window, coords, recip_box) where {P, T, B, A, TILE}
+    tid = @index(Local, Linear)
+    bid = @index(Group, Linear)
+    tile = @localmem Int32 (TILE,)
+    bbox = @localmem Int32 (6,) # Minimum and maximum offsets in x, y and z
+    offs = @localmem Int32 (A, 3)
+    charges = @localmem T (A,)
+    θs = @localmem T (A, 3 * P)
+    fracs = @localmem T (A, 3)
+    first_k = (bid - 1) * A
+    n_here = min(A, length(atoms) - first_k)
+    nx, ny, nz = mesh_dims[1], mesh_dims[2], mesh_dims[3]
+    # Offsets are relative to the first atom of the block, so the periodic wrap does not matter
+    (g0x, g0y, g0z), _ = mesh_placement(window, nothing, coords, recip_box, mesh_dims,
+                                        first_k + 1, atom_at(order, first_k + 1), T)
+    if tid <= 6
+        bbox[tid] = Int32(0)
+    end
+    # 1. Placement and charge of each atom
+    for t in tid:B:A
+        # Missing atoms of the last block stand in for its first atom with no charge
+        i = atom_at(order, t <= n_here ? first_k + t : first_k + 1)
+        (pgx, pgy, pgz), (pfx, pfy, pfz) = mesh_placement(window, nothing, coords, recip_box,
+                                                          mesh_dims, 0, i, T)
+        fracs[t, 1] = pfx; fracs[t, 2] = pfy; fracs[t, 3] = pfz
+        offs[t, 1] = grid_offset(pgx, g0x, nx)
+        offs[t, 2] = grid_offset(pgy, g0y, ny)
+        offs[t, 3] = grid_offset(pgz, g0z, nz)
+        charges[t] = t <= n_here ? effective_charge(scheduler, atoms[i], Val(T)) : zero(T)
+    end
+    @synchronize()
+    # 2. Window weights, one work item per atom, dimension and window point
+    for w in tid:B:(A * 3 * P)
+        sa = (w - 1) % A + 1
+        sc = (w - 1) ÷ A + 1
+        sd = (sc - 1) ÷ P + 1
+        θs[sa, sc] = first(window_weight(window, fracs[sa, sd], sc - (sd - 1) * P))
+    end
+    # 3. Bounding box of the offsets
+    for t in tid:B:A, d in 1:3
+        Atomix.@atomic :monotonic bbox[d] min offs[t, d]
+        Atomix.@atomic :monotonic bbox[d + 3] max offs[t, d]
+    end
+    @synchronize()
+    lox, loy, loz = bbox[1], bbox[2], bbox[3]
+    ex = Int(bbox[4] - lox) + P
+    ey = Int(bbox[5] - loy) + P
+    ez = Int(bbox[6] - loz) + P
+    n_tile = ex * ey * ez
+    use_tile = n_tile <= TILE
+    if use_tile
+        for c in tid:B:n_tile
+            tile[c] = Int32(0)
+        end
+    end
+    @synchronize()
+    # 4. Spreading, one work item per (atom, x, y) row of grid points, z innermost
+    for w in tid:B:(A * P * P)
+        w0 = w - 1
+        iy = w0 % P
+        r = w0 ÷ P
+        ix = r % P
+        a = r ÷ P + 1
+        q = charges[a]
+        if !iszero(q)
+            qxy = q * θs[a, ix + 1] * θs[a, P + iy + 1]
+            ox, oy, oz = offs[a, 1], offs[a, 2], offs[a, 3]
+            if use_tile
+                c = ((Int(ox - lox) + ix) * ey + Int(oy - loy) + iy) * ez + Int(oz - loz) + 1
+                qs = qxy * S
+                for iz in 0:(P - 1)
+                    # Rounded to the nearest fixed-point value, which `S` keeps in the
+                    #   range of Int32
+                    v = round(Int32, qs * θs[a, 2 * P + iz + 1])
+                    Atomix.@atomic :monotonic tile[c + iz] += v
+                end
+            else
+                gx = grid_mod(g0x + ox + Int32(ix), nx)
+                gy = grid_mod(g0y + oy + Int32(iy), ny)
+                base = (Int(gx) * ny + gy) * nz
+                # In [0, nz), so one wrap is enough once the window position is added
+                gz0 = grid_mod(g0z + oz, nz)
+                for iz in 0:(P - 1)
+                    gz = grid_wrap(gz0 + Int32(iz), nz)
+                    Atomix.@atomic :monotonic charge_grid[base + gz + 1] += qxy * θs[a, 2 * P + iz + 1]
+                end
+            end
+        end
+    end
+    @synchronize()
+    # 5. The tile is added to the mesh
+    if use_tile
+        inv_S = inv(S)
+        for c in tid:B:n_tile
+            vi = tile[c]
+            if !iszero(vi)
+                c0 = c - 1
+                lz = c0 % ez
+                r = c0 ÷ ez
+                ly = r % ey
+                lx = r ÷ ey
+                gx = grid_mod(g0x + lox + Int32(lx), nx)
+                gy = grid_mod(g0y + loy + Int32(ly), ny)
+                gz = grid_mod(g0z + loz + Int32(lz), nz)
+                Atomix.@atomic :monotonic charge_grid[(Int(gx) * ny + gy) * nz + gz + 1] += T(vi) * inv_S
+            end
+        end
+    end
+end
+
 #=
 The Fourier side of the split of the Coulomb interaction between the pairwise and the mesh
 terms, which gives the factor c(m²) of each mode in `recip_conv!` and dc/d(m²) for the
@@ -1177,7 +1416,8 @@ end
 function recip_conv!(vir, buffer_virial, recip_grid::Array{Complex{T}, 3}, buffer,
                      bsm_x, bsm_y, bsm_z, recip_box, f_div_ϵr, spectrum::MeshSpectrum,
                      mesh_dims, boundary, energy_units, n_threads, ::Val{needs_vir},
-                     ::Val{needs_pe}=Val(true)) where {T, needs_vir, needs_pe}
+                     ::Val{needs_pe}=Val(true); zero_grid=nothing) where {T, needs_vir, needs_pe}
+    isnothing(zero_grid) || fill!(zero_grid, zero(eltype(zero_grid)))
     boxfactor = T(π) * volume(boundary)
     n_columns = mesh_dims[1] * mesh_dims[2]
     nzh = size(recip_grid, 1)
@@ -1218,14 +1458,15 @@ end
 
 function recip_conv!(vir, buffer_virial, recip_grid::AbstractArray{Complex{T}, 3}, buffer, bsm_x,
                      bsm_y, bsm_z, recip_box, f_div_ϵr, spectrum::MeshSpectrum, mesh_dims,
-                     boundary, energy_units, n_threads, ::Val{needs_vir}, ::Val{needs_pe}) where {T, needs_vir, needs_pe}
+                     boundary, energy_units, n_threads, ::Val{needs_vir}, ::Val{needs_pe};
+                     zero_grid=nothing) where {T, needs_vir, needs_pe}
     if needs_vir
         buffer_virial .= zero(T)
     end
     boxfactor = T(π) * volume(boundary)
     recip_conv_gpu!(buffer_virial, buffer, recip_grid, bsm_x, bsm_y, bsm_z, recip_box,
                     mesh_dims, energy_units, f_div_ϵr, spectrum, boxfactor, Val(needs_vir),
-                    Val(needs_pe))
+                    Val(needs_pe), zero_grid)
     if needs_vir
         # The mesh sums both k and -k, so the virial needs the same 1/2 as the energy.
         vir_slots = from_device(buffer_virial)
@@ -1239,25 +1480,34 @@ end
 
 function recip_conv_gpu!(buffer_virial, buffer, recip_grid, bsm_x, bsm_y, bsm_z, recip_box,
                          mesh_dims, energy_units, f_div_ϵr, spectrum, boxfactor,
-                         ::Val{needs_vir}, ::Val{needs_pe}) where {needs_vir, needs_pe}
+                         ::Val{needs_vir}, ::Val{needs_pe},
+                         zero_grid=nothing) where {needs_vir, needs_pe}
     backend = get_backend(recip_grid)
     n_threads_gpu = 256
     kernel! = recip_conv_kernel!(backend, n_threads_gpu)
     launch_kernel!(kernel!, buffer_virial, buffer, recip_grid, bsm_x, bsm_y, bsm_z,
                    recip_box, mesh_dims, energy_units, f_div_ϵr, spectrum, boxfactor,
-                   Val(needs_vir), Val(needs_pe); ndrange=length(recip_grid))
+                   Val(needs_vir), Val(needs_pe), zero_grid; ndrange=length(recip_grid))
     return nothing
 end
 
 # One thread per grid point, indexed so that neighboring threads touch neighboring grid
 # points. `recip_grid` is stored z fastest, so z has to be the fastest varying index of
-# the launch as well.
+# the launch as well. With `zero_grid` the threads also zero that real grid, which has fewer
+# than twice as many points, for the next spreading.
 @kernel function recip_conv_kernel!(vir, esum_arr, recip_grid, @Const(bsm_x), @Const(bsm_y),
                                     @Const(bsm_z), recip_box, mesh_dims, energy_units,
                                     f_div_ϵr, spectrum, boxfactor, ::Val{needs_vir},
-                                    ::Val{needs_pe}) where {needs_vir, needs_pe}
+                                    ::Val{needs_pe}, zero_grid) where {needs_vir, needs_pe}
     li = @index(Global, Linear)
     if li <= length(recip_grid)
+        if !isnothing(zero_grid)
+            n_rg = length(recip_grid)
+            @inbounds zero_grid[li] = zero(eltype(zero_grid))
+            if li + n_rg <= length(zero_grid)
+                @inbounds zero_grid[li + n_rg] = zero(eltype(zero_grid))
+            end
+        end
         nzh = size(recip_grid, 1)
         i0 = li - 1
         kz, r = i0 % nzh, i0 ÷ nzh
@@ -1324,23 +1574,28 @@ function interpolate_force!(Fs, charge_grid::Array{T, 3}, grid_indices, bsplines
     return Fs
 end
 
+# With `window` and `coords`, the placement and weights are computed from the coordinates of
+#   atom `atom_order[k]` for position k, rather than read from the per-atom arrays
 function interpolate_force!(Fs, charge_grid::AbstractArray{T, 3}, grid_indices, bsplines_θ,
                             bsplines_dθ, recip_box, mesh_dims, order, energy_units, atoms,
-                            scheduler, n_threads, skip_zero::Bool=false) where T
+                            scheduler, n_threads, skip_zero::Bool=false;
+                            atom_order=nothing, window=StoredWeights(),
+                            coords=nothing) where T
     force_units = unit(zero(eltype(eltype(Fs))))
     recip_box_nou = map(v -> ustrip.(v), recip_box)
     unit_scale = T(ustrip(force_units,
                           oneunit(T) * unit(eltype(eltype(recip_box))) * energy_units))
     interpolate_force_gpu!(Fs, charge_grid, grid_indices, bsplines_θ, bsplines_dθ,
                            recip_box_nou, mesh_dims, order, unit_scale, atoms, scheduler,
-                           Val(T))
+                           Val(T), atom_order, window, coords, recip_box)
     return Fs
 end
 
 # `order` threads per atom, one per z slice, summing their forces in shared memory
 function interpolate_force_gpu!(Fs, charge_grid, grid_indices, bsplines_θ, bsplines_dθ,
                                 recip_box, mesh_dims, order, unit_scale, atoms, scheduler,
-                                ::Val{T}) where T
+                                ::Val{T}, atom_order=nothing, window=StoredWeights(),
+                                coords=nothing, recip_box_place=nothing) where T
     backend = get_backend(Fs)
     per_block = 128 ÷ order
     B = per_block * order
@@ -1348,7 +1603,7 @@ function interpolate_force_gpu!(Fs, charge_grid, grid_indices, bsplines_θ, bspl
     kernel! = interpolate_force_kernel!(backend, B)
     launch_kernel!(kernel!, Fs_flat, charge_grid, grid_indices, bsplines_θ, bsplines_dθ,
                    recip_box, mesh_dims, Val(order), unit_scale, atoms, scheduler,
-                   Val(T), Val(B);
+                   atom_order, Val(T), Val(B), window, coords, recip_box_place;
                    ndrange=cld(length(atoms), per_block) * B)
     return nothing
 end
@@ -1356,30 +1611,46 @@ end
 @kernel inbounds=true function interpolate_force_kernel!(Fs_flat, @Const(charge_grid),
                         @Const(grid_indices), @Const(bsplines_θ), @Const(bsplines_dθ),
                         recip_box, mesh_dims, ::Val{order}, unit_scale, @Const(atoms),
-                        scheduler, ::Val{T}, ::Val{B}) where {order, T, B}
+                        scheduler, atom_order, ::Val{T}, ::Val{B}, window, coords,
+                        recip_box_place) where {order, T, B}
     tid = @index(Local, Linear)
     bid = @index(Group, Linear)
     red = @localmem T (3, B)
     t0 = Int32(tid - 1)
     a_local = t0 ÷ Int32(order)
     iz = Int(t0 - a_local * Int32(order))
+    am = Int(a_local) + 1
     k = (bid - 1) * (B ÷ order) + Int(a_local) + 1
     in_range = k <= length(atoms)
-    i = (in_range ? k : 1)
+    i = (in_range ? atom_at(atom_order, k) : 1)
+    # With a window, each thread of an atom computes the weights of its index in x, y and z
+    (x0i, y0i, z0i), fr = mesh_placement(window, grid_indices, coords, recip_box_place,
+                                         mesh_dims, (in_range ? k : 1), i, T)
+    θs = @localmem T (B ÷ order, 3 * order)
+    dθs = @localmem T (B ÷ order, 3 * order)
+    if !(window isa StoredWeights)
+        for d in 1:3
+            wv, dwv = window_weight(window, fr[d], iz + 1)
+            θs[am, (d - 1) * order + iz + 1] = wv
+            dθs[am, (d - 1) * order + iz + 1] = dwv
+        end
+        @synchronize()
+    end
     q = (in_range ? effective_charge(scheduler, atoms[i], Val(T)) : zero(T))
     fx, fy, fz = zero(T), zero(T), zero(T)
     # Uncharged atoms have no reciprocal space force
     if !iszero(q)
         nx, ny, nz = mesh_dims
-        x0index, y0index, z0index = grid_indices[1, i], grid_indices[2, i], grid_indices[3, i]
+        x0index, y0index, z0index = Int(x0i), Int(y0i), Int(z0i)
         zindex = wrap_grid_index(z0index + iz, nz)
-        tz, dtz = bsplines_θ[2*order+iz+1, i], bsplines_dθ[2*order+iz+1, i]
+        tz, dtz = interp_weight(window, bsplines_θ, bsplines_dθ, θs, dθs, k, am, 2*order+iz+1)
         for ix in 0:(order-1)
             xbase = wrap_grid_index(x0index + ix, nx) * ny * nz
-            tx, dtx = bsplines_θ[ix+1, i], bsplines_dθ[ix+1, i]
+            tx, dtx = interp_weight(window, bsplines_θ, bsplines_dθ, θs, dθs, k, am, ix+1)
             for iy in 0:(order-1)
                 ybase = xbase + wrap_grid_index(y0index + iy, ny) * nz
-                ty, dty = bsplines_θ[order+iy+1, i], bsplines_dθ[order+iy+1, i]
+                ty, dty = interp_weight(window, bsplines_θ, bsplines_dθ, θs, dθs, k, am,
+                                        order+iy+1)
                 gridvalue = charge_grid[ybase + zindex + 1]
                 fx += dtx * ty * tz * gridvalue
                 fy += tx * dty * tz * gridvalue
@@ -1426,6 +1697,10 @@ mesh_spectrum(inter::PME{T}) where T = GaussianSpectrum(inter.split.α, T)
 # Checks that the interaction can be used with the box, which can change after it was built
 check_mesh_box(::PME, boundary) = nothing
 
+# Whether the charges are spread through tiles in shared memory, with the placement and the
+#   weights computed in the kernels, see `spread_charge_tiled!`
+spreads_tiled(inter::MeshEwald) = !isnothing(inter.q_max)
+
 # Whether the placement, the B-splines and the spreading are done by the fused GPU kernels
 fuses_spread(inter::PME, coords) = fuse_pme_spread(inter, coords)
 fuses_spread(inter::MeshEwald, coords) = false
@@ -1447,11 +1722,13 @@ end
 The mesh term of a particle mesh method: the charges are spread onto the mesh with the
 window, transformed, convolved with the split and transformed back, and the forces are
 interpolated from the mesh with the window.
+`atom_order` is the order of the atoms to spread in on the GPU, see `ewald_buffer_kwargs`.
 =#
 function ewald_pe_forces!(Fs, vir, inter::MeshEwald{T}, atoms, coords, boundary, force_units,
                           energy_units, ::Val{needs_vir}, calculate_forces=true,
                           ::Val{needs_pe}=Val(true), ::Val{TH}=Val(Float64);
-                          n_threads::Integer=Threads.nthreads()) where {T, TH, needs_vir, needs_pe}
+                          n_threads::Integer=Threads.nthreads(),
+                          atom_order=nothing) where {T, TH, needs_vir, needs_pe}
     if !is_on_gpu(coords) && n_threads > 1 &&
             (isnothing(inter.charge_grid_buffer) || length(inter.virial_buffer) != n_threads)
         ntc = (isnothing(inter.charge_grid_buffer) ? 1 : length(inter.virial_buffer))
@@ -1466,7 +1743,15 @@ function ewald_pe_forces!(Fs, vir, inter::MeshEwald{T}, atoms, coords, boundary,
     recip_box = invert_box_vectors(boundary)
     grid_indices, grid_fractions = atom_last(inter.grid_indices), atom_last(inter.grid_fractions)
     θ, dθ = atom_last(inter.weights_θ), atom_last(inter.weights_dθ)
-    if fuses_spread(inter, coords)
+    tiled = spreads_tiled(inter)
+    # The order of the pairwise kernels, when there is one for these atoms
+    spread_order = (!isnothing(atom_order) && length(atom_order) == length(atoms) ?
+                    atom_order : nothing)
+    if tiled
+        spread_charge_tiled!(inter.charge_grid, spread_order, mesh_dims, order, atoms,
+                             inter.scheduler, Val(T), inter.window, coords, recip_box;
+                             q_max=inter.q_max, zero_grid=false)
+    elseif fuses_spread(inter, coords)
         place_bsplines_gpu!(grid_indices, grid_fractions, θ, dθ, coords, recip_box,
                             mesh_dims, order)
         spread_charge_gpu!(inter.charge_grid, grid_indices, θ, mesh_dims, order, atoms,
@@ -1479,19 +1764,28 @@ function ewald_pe_forces!(Fs, vir, inter::MeshEwald{T}, atoms, coords, boundary,
                        !inter.grad_safe)
     end
     grad_safe_fft!(inter.charge_grid, inter.recip_grid, inter.fft_plan)
+    # The tiled spreading adds to the grid, which the convolution zeroes for the next step
     reciprocal_space_E = recip_conv!(vir, inter.virial_buffer, inter.recip_grid,
                     inter.recip_conv_buffer, inter.moduli_x, inter.moduli_y, inter.moduli_z,
                     recip_box, f_div_ϵr, mesh_spectrum(inter), mesh_dims, boundary,
-                    energy_units, n_thr, Val(needs_vir), Val(needs_pe))
+                    energy_units, n_thr, Val(needs_vir), Val(needs_pe);
+                    zero_grid=(tiled ? inter.charge_grid : nothing))
     # The backward transform is only needed for the forces
     if calculate_forces
+        pot_grid = something(inter.potential_grid, inter.charge_grid)
         if inter.grad_safe
-            grad_safe_bfft!(inter.charge_grid, inter.recip_grid, inter.bfft_plan)
+            grad_safe_bfft!(pot_grid, inter.recip_grid, inter.bfft_plan)
         else
-            destructive_bfft!(inter.charge_grid, inter.recip_grid, inter.bfft_plan)
+            destructive_bfft!(pot_grid, inter.recip_grid, inter.bfft_plan)
         end
-        interpolate_force!(Fs, inter.charge_grid, grid_indices, θ, dθ, recip_box, mesh_dims,
-                           order, energy_units, atoms, inter.scheduler, n_thr, !inter.grad_safe)
+        if tiled
+            interpolate_force!(Fs, pot_grid, grid_indices, θ, dθ, recip_box, mesh_dims, order,
+                               energy_units, atoms, inter.scheduler, n_thr, true;
+                               atom_order=spread_order, window=inter.window, coords=coords)
+        else
+            interpolate_force!(Fs, pot_grid, grid_indices, θ, dθ, recip_box, mesh_dims, order,
+                               energy_units, atoms, inter.scheduler, n_thr, !inter.grad_safe)
+        end
     end
 
     if needs_pe || needs_vir

@@ -426,6 +426,15 @@ function ESP(dist_cutoff, atoms, boundary; error_tol=nothing, width=nothing,
     end
     pc_sum, pc_abs2_sum = (fixed_charges ? pme_charge_sums(atoms, scheduler, T, TH) :
                                            (nothing, nothing))
+    # The tiled spreading needs a bound on the charges
+    if AT <: AbstractGPUArray && fixed_charges && supports_tiled_spreading(get_backend(atoms))
+        q_max = max_abs_charge(atoms, scheduler, T)
+        # The backward transform writes to a grid of its own, so that the convolution can
+        #   zero `charge_grid` for the next spreading
+        potential_grid = zero(charge_grid)
+    else
+        q_max, potential_grid = nothing, nothing
+    end
     fft_plan, bfft_plan = mesh_fft_plans(charge_grid, recip_grid, mesh_dims, n_threads)
     charge_grid .= zero(T)
     recip_grid .= zero(Complex{T})
@@ -434,8 +443,8 @@ function ESP(dist_cutoff, atoms, boundary; error_tol=nothing, width=nothing,
                ewald_coulomb_const(coulomb_const, dist_cutoff, T),
                prolate_mesh_split(split, fourier, R, L), window, mesh_dims, grid_indices,
                grid_fractions, window_θ, window_dθ, wm..., charge_grid, recip_grid,
-               charge_grid_buffer, recip_conv_buffer, virial_buffer, pc_sum,
-               pc_abs2_sum, fft_plan, bfft_plan, scheduler, false)
+               potential_grid, charge_grid_buffer, recip_conv_buffer, virial_buffer, pc_sum,
+               pc_abs2_sum, fft_plan, bfft_plan, scheduler, false, q_max)
 end
 
 mesh_method_name(::ESP) = "ESP"
@@ -468,6 +477,19 @@ function mesh_constant_energies(s::ProlateMeshSplit, f_h, pc_sum, pc_abs2_sum, V
     charge_E = -f_h * TH(π) * rc_h^2 * TH(s.split.m2) * pc_sum^2 / V_h
     self_E = -f_h * pc_abs2_sum * TH(s.split.χ0) / (2 * rc_h)
     return charge_E, self_E
+end
+
+# The atom order of the tiled pairwise kernels, or `nothing` before there is one, which the
+#   tiled spreading reads and so waits for, see `side_work_checkpoint!`
+ewald_buffer_kwargs(::ESP, buffers) = (atom_order=tiled_atom_order(buffers),)
+reads_atom_order(inter::ESP) = spreads_tiled(inter)
+
+function tiled_atom_order(buffers)
+    if isnothing(buffers) || !hasproperty(buffers, :reorder_seq) ||
+            buffers.step_n_preprocessed == -1
+        return nothing
+    end
+    return buffers.reorder_seq
 end
 
 # The relative change of a box length since the last check after which the mesh is checked
