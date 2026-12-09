@@ -39,8 +39,12 @@ on AMD GPUs.
 
 AMDGPU.jl has no option to compile with fast math, so `ROCFastMath` is a KernelInterface
 backend whose kernels are compiled for the active device as AMDGPU.jl compiles them, with
-the fast-math flags set on every floating-point instruction of the optimised LLVM IR by
-`GPUCompiler.apply_fastmath!`, which GPUCompiler uses for CUDA and Metal with fast math.
+fast-math flags set on every floating-point instruction of the optimised LLVM IR by
+`apply_fastmath!`. Unlike `GPUCompiler.apply_fastmath!`, which sets all the flags, the
+`nnan` and `ninf` flags are not set, since with them LLVM may assume that no value is
+infinite or NaN and fold checks such as `isinf` to `false`, as for the infinite solvent
+dielectric of the reaction field. They are not needed for the approximate division and
+square root.
 The compiled kernels are kernels of `ROCBackend`, which launches them. Molly keeps the
 compiled kernels it launches every step, see `Molly.cached_kernel_function`.
 This uses functions of AMDGPU.jl and GPUCompiler.jl that are not part of their public
@@ -97,7 +101,7 @@ function fastmath_compile(job)
     compiled = GPUCompiler.JuliaContext() do _
         ir, meta = GPUCompiler.compile(:llvm, job)
         try
-            GPUCompiler.apply_fastmath!(ir)
+            apply_fastmath!(ir)
             entry = LLVM.name(meta.entry)
             hostcalls = AMDGPU.Compiler.find_global_hostcalls(ir)
             code, _ = GPUCompiler.emit_asm(job, ir, meta.relocations,
@@ -111,6 +115,21 @@ function fastmath_compile(job)
     hostcalls = pop!(task_local_storage(), :amdgpu_early_hostcalls, Symbol[])
     append!(hostcalls, late_hostcalls)
     return codeunits(obj), entry, hostcalls, relocations, exception_sites
+end
+
+# As `GPUCompiler.apply_fastmath!` without the `nnan` and `ninf` flags
+function apply_fastmath!(mod::LLVM.Module)
+    for f in LLVM.functions(mod)
+        LLVM.isdeclaration(f) && continue
+        push!(LLVM.function_attributes(f), LLVM.StringAttribute("unsafe-fp-math", "true"))
+        for bb in LLVM.blocks(f), inst in LLVM.instructions(bb)
+            if LLVM.supports_fast_math(inst)
+                inst.fast_math = (; nsz=true, arcp=true, contract=true, afn=true,
+                                  reassoc=true)
+            end
+        end
+    end
+    return
 end
 
 # Local memory is 64 KiB per work-group
