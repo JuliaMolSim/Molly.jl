@@ -551,16 +551,30 @@ function specific_forces_gpu!(fs_mat, vir, inter_list::SpecificInteractionList,
     return fs_mat
 end
 
+# The virial of a work-group, summed with `@groupreduce` by all its work-items, is added to
+#   its slot by the first work-item, see `virial_slot`
+@inline function add_group_virial!(vir, vir_group::StaticMatrix{D, D}, local_i,
+                                   group_i) where D
+    if local_i == 1
+        slot = virial_slot(group_i, size(vir, 3))
+        for dim in 1:D, alpha in 1:D
+            Atomix.@atomic :monotonic vir[alpha, dim, slot] += vir_group[alpha, dim]
+        end
+    end
+    return vir
+end
+
 #=
 The forces of interaction `inter_i` of a list of interactions of `K` atoms, with the
-arrays of atom indices `idx`, are added to `fs_mat`, and with `needs_vir` its contribution
-to the virial to its slot of `vir`. The second atom is the reference of the virial. One
-atom gives no contribution, as only one coordinate is available in periodic space.
+arrays of atom indices `idx`, are added to `fs_mat`, and its contribution to the virial is
+returned, which is zero unless `needs_vir`. The second atom is the reference of the
+virial. One atom gives no contribution, as only one coordinate is available in periodic
+space.
 =#
-@inline function specific_force_item!(fs_mat, vir, coords, velocities, atoms, boundary,
-                                      step_n, inter_i, idx::NTuple{K, Any}, inters, data,
-                                      ::Val{needs_vir}, ::Val{D},
-                                      ::Val{F}) where {K, needs_vir, D, F}
+@inline function specific_force_item!(fs_mat, coords, velocities, atoms, boundary, step_n,
+                                      inter_i, idx::NTuple{K, Any}, inters, data,
+                                      ::Val{needs_vir}, ::Val{D}, ::Val{F},
+                                      ::Type{V}) where {K, needs_vir, D, F, V}
     # The closures are not covered by an outer `@inbounds`
     @inbounds begin
         ids = map(is -> @inbounds(is[inter_i]), idx)
@@ -573,28 +587,25 @@ atom gives no contribution, as only one coordinate is available in periodic spac
         if any(f -> unit(f[1]) != F, fs_atoms)
             error("wrong force unit returned, was expecting $F")
         end
-        vir_slot = virial_slot(inter_i, size(vir, 3))
         for dim in 1:D
             fvals = map(f -> @inbounds(ustrip(f[dim])), fs_atoms)
             map(ids, fvals) do i, fval
                 @inbounds Atomix.@atomic :monotonic fs_mat[dim, i] += fval
             end
-            if needs_vir && K > 1
-                j = ids[2]
-                # r_i - r_j for each atom i
-                rs = map(i -> @inbounds(vector(coords[j], coords[i], boundary)), ids)
-                λ = virial_lambda_factor(inter, atoms_inter)
-                for alpha in 1:D
-                    v = λ * ustrip(rs[1][alpha]) * fvals[1]
-                    for a in 3:K
-                        v += λ * ustrip(rs[a][alpha]) * fvals[a]
-                    end
-                    Atomix.@atomic :monotonic vir[alpha, dim, vir_slot] += v
-                end
+        end
+        if needs_vir && K > 1
+            j = ids[2]
+            # r_i - r_j for each atom i
+            rs = map(i -> @inbounds(vector(coords[j], coords[i], boundary)), ids)
+            λ = virial_lambda_factor(inter, atoms_inter)
+            vir_i = (λ .* ustrip.(rs[1])) * ustrip.(fs_atoms[1])'
+            for a in 3:K
+                vir_i += (λ .* ustrip.(rs[a])) * ustrip.(fs_atoms[a])'
             end
+            return convert(SMatrix{D, D, V}, vir_i)
         end
     end
-    return fs_mat
+    return zero(SMatrix{D, D, V})
 end
 
 @kernel inbounds=true function specific_force_kernel!(fs_mat, vir, @Const(coords),
@@ -603,9 +614,16 @@ end
                                         ::Val{needs_vir}, ::Val{D},
                                         ::Val{F}) where {needs_vir, D, F}
     inter_i = @index(Global, Linear)
+    vir_i = zero(SMatrix{D, D, eltype(vir)})
     if inter_i <= length(first(idx))
-        specific_force_item!(fs_mat, vir, coords, velocities, atoms, boundary, step_n,
-                             inter_i, idx, inters, data, Val(needs_vir), Val(D), Val(F))
+        vir_i = specific_force_item!(fs_mat, coords, velocities, atoms, boundary, step_n,
+                                     inter_i, idx, inters, data, Val(needs_vir), Val(D),
+                                     Val(F), eltype(vir))
+    end
+    # Reached by all work-items of the work-group
+    if needs_vir && length(idx) > 1
+        vir_group = @groupreduce(+, vir_i, zero(SMatrix{D, D, eltype(vir)}))
+        add_group_virial!(vir, vir_group, @index(Local, Linear), @index(Group, Linear))
     end
 end
 
