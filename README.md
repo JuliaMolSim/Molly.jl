@@ -15,45 +15,47 @@ The package is described in [a talk](https://www.youtube.com/watch?v=XTE5HSo-jx8
 [Slides](https://docs.google.com/presentation/d/1CvGwFn0XjiIfAQ562RlIPGjXRKnsNXLYjmPRDFS7SQs/edit?usp=sharing) are also available for a tutorial in 2025.
 
 Implemented features include:
-- Non-bonded interactions - Lennard-Jones van der Waals/repulsion force, electrostatic Coulomb potential and reaction field, gravitational potential, soft sphere potential, Mie potential, Buckingham potential, soft core variants for alchemical simulation.
-- Bonded interactions - harmonic and Morse bonds, bond angles, torsion angles, harmonic position restraints, FENE bonds.
+- Non-bonded interactions - Lennard-Jones van der Waals/repulsion force, electrostatic Coulomb potential and reaction field, gravitational potential, soft sphere potential, Mie potential, Buckingham potential, double exponential potential.
+- Gapsys and Beutler soft core variants for alchemical simulation.
+- Bonded interactions - harmonic and Morse bonds, bond angles, various torsion angles, harmonic position restraints, FENE bonds and CMAP torsions.
 - Ewald and particle mesh Ewald (PME) electrostatic summation.
-- ReaxFF simulation.
-- Interface to allow definition of new interactions, simulators, thermostats, loggers etc.
-- Read in OpenMM force field files and coordinate files supported by [Chemfiles.jl](https://github.com/chemfiles/Chemfiles.jl).
+- ReaxFF simulation and charge equilibration methods.
+- Interfaces to allow the definition of new interactions, simulators, thermostats, loggers and bias potentials.
+- Read in OpenMM XML force field files and coordinate files supported by [Chemfiles.jl](https://github.com/chemfiles/Chemfiles.jl). Support for graph-based residue template matching, residue patches and NBFIX terms.
 - Write out trajectory files in formats supported by Chemfiles.jl, including DCD and XTC.
-- Verlet, velocity Verlet, Störmer-Verlet, flexible Langevin, Nosé-Hoover and multiple time stepping integrators.
+- Verlet, velocity Verlet, Störmer-Verlet, flexible Langevin, Nosé-Hoover, multiple time step and dissipative particle dynamics integrators.
 - Andersen, Berendsen and velocity rescaling thermostats.
 - C-rescale, Monte Carlo and Berendsen barostats with flexible virial calculation.
 - Steepest descent, FIRE and L-BFGS energy minimization.
-- Replica exchange molecular dynamics.
+- Enhanced sampling methods including replica exchange MD, metadynamics, Times Square sampling and accelerated weight histogram.
 - Monte Carlo simulation.
-- Periodic, triclinic and infinite boundary conditions. Simulate in 2D or 3D.
-- Constraints with SHAKE and RATTLE.
-- Virtual sites.
-- Flexible loggers to track arbitrary properties throughout simulations.
+- Periodic, triclinic and infinite boundary conditions. Run simulations in 2D or 3D.
+- Constraints with SHAKE, RATTLE, LINCS and SETTLE.
+- Virtual sites defined in various ways.
+- Flexible loggers to track arbitrary properties throughout simulations, including arbitrary time correlations.
 - Cutoff and mixing algorithms for non-bonded interactions.
-- Various neighbor list implementations to speed up the calculation of non-bonded forces, including the use of [CellListMap.jl](https://github.com/m3g/CellListMap.jl). Automatic displacement tracking to keep neighbour lists up to date.
-- Implicit solvent GBSA methods.
+- Various neighbor list implementations to speed up the calculation of non-bonded forces, including the use of [CellListMap.jl](https://github.com/m3g/CellListMap.jl). Automatic displacement tracking to keep neighbor lists up to date.
+- Implicit solvent Generalized Born and Surface Area (GBSA) methods.
 - [Unitful.jl](https://github.com/PainterQubits/Unitful.jl) compatibility so numbers have physical meaning.
 - Set up crystal systems using [SimpleCrystals.jl](https://github.com/ejmeitz/SimpleCrystals.jl).
-- Flexible bias potentials and collective variables.
+- Flexible bias potentials and collective variables (CVs) with automated gradient calculation for CVs.
 - Native support for the [ANI](https://github.com/aiqm/torchani) machine learning interatomic potential.
-- Automatic multithreading.
+- Automatic multithreading on CPU.
 - GPU acceleration on all backends supported by [KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl), including NVIDIA, AMD, Intel and Apple GPUs.
-- Run with Float64, Float32 or other float types.
-- Some analysis functions, e.g. RDF.
+- Run with single or double floating point precision.
+- Hydrogen mass repartitioning.
+- Some analysis functions, e.g. the radial distribution function.
 - Visualise simulations as animations with [Makie.jl](https://makie.juliaplots.org/stable).
-- Compatibility with [AtomsBase.jl](https://github.com/JuliaMolSim/AtomsBase.jl) and [AtomsCalculators.jl](https://github.com/JuliaMolSim/AtomsCalculators.jl).
-- Interface to use Python [ASE](https://ase-lib.org) calculators.
+- Compatibility with [AtomsBase.jl](https://github.com/JuliaMolSim/AtomsBase.jl) and [AtomsCalculators.jl](https://github.com/JuliaMolSim/AtomsCalculators.jl), allowing integration with the wider Julia package ecosystem.
+- Interface to use Python [ASE](https://ase-lib.org) calculators. Molly can be used with [i-PI](https://ipi-code.org) and as an ASE calculator via [IPICalculator.jl](https://github.com/JuliaMolSim/IPICalculator.jl).
 - Control of random numbers during simulation, allowing reproducible stochastic simulations.
-- Differentiable molecular simulation. This is a unique feature of the package and the focus of its current development.
+- Differentiable functions, including energies, forces, simulations and the λ gradients required for thermodynamic integration. Gradients pass through loggers, analysis functions, PME, implicit solvent, constraints and integrators.
 
-Features not yet implemented include:
-- Protein preparation - solvent box, add hydrogens etc.
-- Simulators such as metadynamics.
-- Quantum mechanical modelling.
-- Domain decomposition algorithms.
+Features not implemented include:
+- System preparation such as adding hydrogens, solvent and ions. Other software like [Packmol](https://github.com/m3g/Packmol.jl) is able to do this.
+- Some popular enhanced sampling methods.
+- Quantum mechanical methods such as density functional theory and multi-scale modelling.
+- Domain decomposition to allow scaling across many threads and GPUs.
 
 ## Installation
 
@@ -102,23 +104,25 @@ Simulation of a protein on GPU:
 ```julia
 using Molly, CUDA
 
-data_dir = joinpath(dirname(pathof(Molly)), "..", "data")
 T = Float32
 ff = MolecularForceField(
-    T,
-    joinpath(data_dir, "force_fields", "ff99SBildn.xml"),
-    joinpath(data_dir, "force_fields", "tip3p_standard.xml"),
+    joinpath(Molly.force_field_dir(), "amber14", "protein.ff14SB.xml"),
+    joinpath(Molly.force_field_dir(), "amber14", "tip3p.xml"),
 )
 
 sys = System(
-    joinpath(data_dir, "6mrr_equil.pdb"),
+    joinpath(Molly.data_dir(), "6mrr_equil.pdb"),
     ff;
-    nonbonded_method=:pme,
+    array_type=CuArray,
+    float_type=T,
+    constraints=:hbonds,
+    rigid_water=true,
+    nonbonded_method=SetupPME(),
+    hydrogen_mass=2,
     loggers=(
         energy=TotalEnergyLogger(10),
-        writer=TrajectoryWriter(10, "traj_6mrr_5ps.dcd"),
+        writer=TrajectoryWriter(10, "traj_6mrr_20ps.dcd"),
     ),
-    array_type=CuArray,
 )
 
 minimizer = SteepestDescentMinimizer()
@@ -127,7 +131,7 @@ simulate!(sys, minimizer)
 temp = T(298.0)u"K"
 random_velocities!(sys, temp)
 simulator = Langevin(
-    dt=T(0.001)u"ps",
+    dt=T(0.004)u"ps",
     temperature=temp,
     friction=T(1.0)u"ps^-1",
     coupling=MonteCarloBarostat(T(1.0)u"bar", temp, sys.boundary),
@@ -135,7 +139,7 @@ simulator = Langevin(
 
 simulate!(sys, simulator, 5_000)
 ```
-The above 5 ps simulation looks something like this when you view it in PyMOL:
+The above 20 ps simulation looks something like this when you view it in PyMOL:
 ![MD simulation](https://github.com/JuliaMolSim/Molly.jl/raw/master/docs/src/images/sim_6mrr.gif)
 
 ## Contributing
