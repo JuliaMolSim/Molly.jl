@@ -7,7 +7,7 @@ export
     CoulombProlate,
     ProlateExclusion
 
-@public ProlateExclusionData
+@public ProlateExclusionData, ESP_λ
 
 #=
 The split of ESP for the mesh: the split itself, for the constant energies, and ĉ, for the
@@ -91,7 +91,9 @@ The method is described in
 [Liang et al. 2026](https://doi.org/10.1038/s41467-026-73232-8).
 
 Only compatible with 3D systems.
-Not compatible with infinite boundaries, Enzyme.jl gradients or alchemical systems.
+Not compatible with infinite boundaries or Enzyme.jl gradients.
+[`AbsoluteFESystem`](@ref) and [`RelativeFESystem`](@ref) convert it to [`ESP_λ`](@ref)
+with the GROMACS schedulers, as they convert [`PME`](@ref) to [`PME_λ`](@ref).
 The box may change, for example with a barostat. An error is thrown if it grows so much
 that the mesh is too coarse for `error_tol`, and a warning is given if it shrinks so much
 that the mesh is much finer than needed, in which case ESP should be set up again.
@@ -227,6 +229,51 @@ end
     special && return pe * inter.weight_special
     t2 = prolate_t2(r2, inter.dist_cutoff)
     return pe * (one(T) - sqrt(t2) * split_g(inter.split, t2))
+end
+
+#=
+The λ versions of `CoulombEwald` hold the split in place of the Ewald α, which gives the
+screening of the prolate short-range interaction, s = 1 - t g(t) with t = r / r_c, and
+-ds/dr = (g(t) + h(t)) / r_c, as s + r(-ds/dr) = 1 + t h(t) is the screening of the force.
+=#
+@inline function ewald_screen(split::ProlateSplit, r, inter)
+    T = typeof(ustrip(inter.coulomb_const))
+    t2 = prolate_t2(r^2, inter.dist_cutoff)
+    g = split_g(split, t2)
+    return one(T) - sqrt(t2) * g, (g + split_h(split, t2)) / inter.dist_cutoff
+end
+
+# The split is fixed, see `zero_screen`
+zero_screen(split::ProlateSplit) = split
+add_screen(split::ProlateSplit, ::ProlateSplit) = split
+
+# The λ versions of CoulombProlate, which use the λ versions of CoulombEwald with the split,
+#   with ϵr folded into the Coulomb constant as for CoulombEwald
+function to_lambda_function(inter::CoulombProlate, ::ScaledSoftCore; λ_mixing=MinimumMixing(),
+                            scheduler=DefaultLambdaScheduler(), args...)
+    return CoulombEwaldScaled(inter.dist_cutoff, inter.error_tol, inter.use_neighbors,
+                              λ_mixing, scheduler, inter.weight_special,
+                              inter.coulomb_const / inter.ϵr, inter.split, false)
+end
+
+function to_lambda_function(inter::CoulombProlate, ::BeutlerSoftCore; α=0.3,
+                            σ_mixing=LorentzMixing(), ϵ_mixing=GeometricMixing(),
+                            λ_mixing=MinimumMixing(), scheduler=DefaultLambdaScheduler(),
+                            float_type=Float32, args...)
+    return CoulombSoftCoreBeutlerEwald(inter.dist_cutoff, inter.error_tol, float_type(α),
+                                       inter.use_neighbors, σ_mixing, ϵ_mixing, λ_mixing,
+                                       scheduler, inter.weight_special,
+                                       inter.coulomb_const / inter.ϵr, inter.split, false)
+end
+
+function to_lambda_function(inter::CoulombProlate, ::GapsysSoftCore; α=0.3, σQ=1.0u"nm",
+                            λ_mixing=MinimumMixing(), scheduler=DefaultLambdaScheduler(),
+                            float_type=Float32, args...)
+    return CoulombSoftCoreGapsysEwald(inter.dist_cutoff, inter.error_tol, float_type(α),
+                                      softcore_σQ(σQ, inter.coulomb_const, float_type),
+                                      inter.use_neighbors, λ_mixing, scheduler,
+                                      inter.weight_special, inter.coulomb_const / inter.ϵr,
+                                      inter.split, false)
 end
 
 Base.zero(::Type{ProlateExclusion}) = ProlateExclusion()
@@ -454,10 +501,19 @@ mesh_method_name(::ESP) = "ESP"
 mesh_zero(s::ProlateMeshSplit) = s
 
 mesh_constructor(::ESP) = ESP
-# The window and mesh of the interaction are kept
+
+# The parameters of an ESP for another box or float type, keeping its split, window and
+#   mesh. The split is kept rather than found again from `error_tol`, which in Float32 is
+#   rounded, so that all interactions share the same split
+function mesh_params(m::ESP, dist_cutoff, boundary)
+    p = esp_params(Float64(m.error_tol), dist_cutoff, boundary; width=m.order,
+                   mesh_dims=m.mesh_dims, c_window=m.window.c)
+    s = m.split.split
+    return ESPParams(p.error_tol, p.dist_cutoff, s.c, p.c_window, p.width, p.mesh_dims, s)
+end
+
 mesh_conversion_kwargs(c, m::ESP) = (width=m.order,
-    params=esp_params(Float64(m.error_tol), convert_component(c, m.dist_cutoff), c.boundary;
-                      width=m.order, mesh_dims=m.mesh_dims, c_window=m.window.c))
+    params=mesh_params(m, convert_component(c, m.dist_cutoff), c.boundary))
 
 # The split is fitted again by the constructor for the new float type
 converted_split(c, m_new, ::ESP) = m_new
@@ -576,4 +632,33 @@ function setup_coulomb_general(se::SetupESP, atoms, boundary, dist_cutoff, n_thr
                coulomb_const=convert_setup_quantity(se.coulomb_const, units, T),
                mesh_dims=se.mesh_dims, float_type_high=TH, grad_safe=grad_safe,
                n_threads=n_threads)
+end
+
+@doc raw"""
+    ESP_λ(dist_cutoff, atoms, boundary; error_tol=nothing, width=nothing, ϵr=1.0,
+          coulomb_const=Molly.coulomb_const, fixed_charges=true, mesh_dims=nothing,
+          scheduler=Molly.GROMACSLambdaABFEScheduler(), λ=0.0,
+          n_threads=Threads.nthreads(), params=nothing)
+
+Ewald summation with prolates (ESP) for an alchemical system, the λ version of
+[`ESP`](@ref) that mixes the two end states as [`PME_λ`](@ref) does for [`PME`](@ref).
+
+[`AbsoluteFESystem`](@ref) and [`RelativeFESystem`](@ref) convert an [`ESP`](@ref) to this
+type when the scheduler is [`Molly.GROMACSLambdaABFEScheduler`](@ref) or
+[`Molly.GROMACSLambdaRBFEScheduler`](@ref), with dual topology.
+See [`PME_λ`](@ref) for how the end states are mixed and [`ESP`](@ref) for the other
+arguments.
+"""
+const ESP_λ = MeshEwaldλ{T, M} where {T, M <: ESP}
+
+function ESP_λ(dist_cutoff, atoms, boundary; error_tol=nothing, width=nothing, ϵr=1.0,
+               coulomb_const=coulomb_const, fixed_charges=true, mesh_dims=nothing,
+               scheduler=GROMACSLambdaABFEScheduler(dual=true), λ=0.0,
+               n_threads::Integer=Threads.nthreads(), params=nothing)
+    T = typeof(ustrip(dist_cutoff))
+    return mesh_ewald_λ(scheduler, T(λ), atoms) do end_scheduler
+        ESP(dist_cutoff, atoms, boundary; error_tol=error_tol, width=width, ϵr=ϵr,
+            coulomb_const=coulomb_const, fixed_charges=fixed_charges, mesh_dims=mesh_dims,
+            scheduler=end_scheduler, n_threads=n_threads, params=params)
+    end
 end

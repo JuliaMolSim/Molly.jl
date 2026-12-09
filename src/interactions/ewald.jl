@@ -2022,6 +2022,19 @@ end
     return E
 end
 
+#=
+A mesh Ewald method for an alchemical system that mixes the two end states, see `PME_λ` and
+`ESP_λ`: `mesh` is run once for each end state. `end_states` holds the charge sums, and the
+charge bound of the tiled spreading, of each end state when the charges are fixed, and is
+`nothing` otherwise.
+=#
+struct MeshEwaldλ{T, M, SCH, C} <: AbstractEwald
+    mesh::M
+    scheduler::SCH
+    λ::T
+    end_states::C
+end
+
 @doc raw"""
     PME_λ(dist_cutoff, atoms, boundary; error_tol=0.0005, order=5, ϵr=1.0,
           coulomb_const=Molly.coulomb_const, fixed_charges=true, mesh_dims=nothing,
@@ -2057,38 +2070,29 @@ for [`PME`](@ref); they do not depend on λ.
 See [`PME`](@ref) for the other arguments, the interactions that this should be used
 alongside and the systems that it is compatible with.
 """
-struct PME_λ{T, M, SCH, C} <: AbstractEwald
-    mesh::M
-    scheduler::SCH
-    λ::T
-    # The sum of the charges and of their squares for each end state, or `nothing` when the
-    #   charges are not fixed
-    pc_sums::C
-    # The default constructor would take the same number of arguments as the public one
-    PME_λ{T, M, SCH, C}(mesh, scheduler, λ, pc_sums) where {T, M, SCH, C} =
-        new{T, M, SCH, C}(mesh, scheduler, λ, pc_sums)
-end
+const PME_λ = MeshEwaldλ{T, M} where {T, M <: PME}
 
-# A `PME_λ` from the `PME` of its mesh, its scheduler, the weight of the end states and the
-#   charge sums of the end states
-pme_λ(mesh::M, scheduler::SCH, w::T, pc_sums::C) where {T, M, SCH, C} =
-    PME_λ{T, M, SCH, C}(mesh, scheduler, w, pc_sums)
-
-# The charge sums of the two end states, if the mesh caches its own
-function pme_λ_charge_sums(mesh, atoms, scheduler)
+# The fields of the mesh that depend on the charges, for each end state, if the mesh caches
+#   them
+function end_state_charges(mesh, atoms, scheduler)
     isnothing(mesh.pc_sum) && return nothing
     T, TH = typeof(mesh.error_tol), typeof(mesh.pc_sum)
-    return (pme_charge_sums(atoms, EndStateScheduler(scheduler, zero(T)), T, TH),
-            pme_charge_sums(atoms, EndStateScheduler(scheduler, one(T)), T, TH))
+    return map((zero(T), one(T))) do λ_end
+        s = EndStateScheduler(scheduler, λ_end)
+        pc_sum, pc_abs2_sum = pme_charge_sums(atoms, s, T, TH)
+        q_max = (isnothing(mesh.q_max) ? nothing : max_abs_charge(atoms, s, T))
+        (pc_sum=pc_sum, pc_abs2_sum=pc_abs2_sum, q_max=q_max)
+    end
 end
 
-function update_charges(pme::PME_λ, atoms)
-    mesh = update_charges(pme.mesh, atoms)
-    return pme_λ(mesh, pme.scheduler, pme.λ, pme_λ_charge_sums(mesh, atoms, pme.scheduler))
+function update_charges(inter::MeshEwaldλ, atoms)
+    mesh = update_charges(inter.mesh, atoms)
+    return MeshEwaldλ(mesh, inter.scheduler, inter.λ,
+                      end_state_charges(mesh, atoms, inter.scheduler))
 end
 
 #=
-The scheduler of the mesh of `PME_λ`, which gives the charge of an atom at the global λ `λ`
+The scheduler of the mesh of `MeshEwaldλ`, which gives the charge of an atom at the global λ `λ`
 of `scheduler`, whatever the λ of the atom, so that the mesh sees one end state.
 =#
 struct EndStateScheduler{S, T}
@@ -2099,21 +2103,23 @@ end
 @inline effective_charge(s::EndStateScheduler, atom::Atom, ::Val{T}) where T =
     effective_charge(s.scheduler, atom, Val(T), s.λ)
 
-# The settings of the mesh are read through `PME_λ`
-const pme_λ_mesh_fields = (:dist_cutoff, :error_tol, :order, :ϵr, :coulomb_const, :split,
-                           :mesh_dims, :grad_safe)
-
-function Base.getproperty(pme::PME_λ, name::Symbol)
-    return name in pme_λ_mesh_fields ? getfield(getfield(pme, :mesh), name) :
-                                       getfield(pme, name)
+# The settings of the mesh, such as `error_tol` and `dist_cutoff`, are read through
+#   `MeshEwaldλ`, as code written for `PME` reads them from any mesh method
+function Base.getproperty(inter::MeshEwaldλ, name::Symbol)
+    return hasfield(MeshEwaldλ, name) ? getfield(inter, name) :
+                                        getfield(getfield(inter, :mesh), name)
 end
 
-# The same `PME_λ` at another λ, sharing its mesh: only the weight of the end states depends
-#   on λ. Used by `set_lambda!`
-function pme_lambda_reweight(pme::PME_λ, λ)
-    T = typeof(pme.error_tol)
-    return pme_λ(pme.mesh, pme.scheduler, pme_lambda_mesh_weight(pme.scheduler, T(λ), Val(T)),
-                 pme.pc_sums)
+# The mesh spreads in the atom order of the tiled pairwise kernels, as it does on its own
+ewald_buffer_kwargs(inter::MeshEwaldλ, buffers) = ewald_buffer_kwargs(inter.mesh, buffers)
+reads_atom_order(inter::MeshEwaldλ) = reads_atom_order(inter.mesh)
+
+# The same interaction at another λ, sharing its mesh: only the weight of the end states
+#   depends on λ. Used by `set_lambda!`
+function pme_lambda_reweight(inter::MeshEwaldλ, λ)
+    T = typeof(inter.error_tol)
+    return MeshEwaldλ(inter.mesh, inter.scheduler,
+                      pme_lambda_mesh_weight(inter.scheduler, T(λ), Val(T)), inter.end_states)
 end
 
 # Weight w mixing the end states, E = (1 - w)E[q(0)] + wE[q(1)]. w is the electrostatic
@@ -2124,7 +2130,7 @@ function pme_lambda_mesh_weight(scheduler::Union{GROMACSLambdaABFEScheduler, GRO
         l0, _, _ = scale_elec_dual(scheduler, l, InsertRole)
         l1, _, _ = scale_elec_dual(scheduler, l, DeleteRole)
         if abs(l0 - (1-l1)) > 1e-6
-            error("PME_λ needs InsertRole and DeleteRole to be mirror images, " *
+            error("PME_λ and ESP_λ need InsertRole and DeleteRole to be mirror images, " *
                   "s_I(λ) == 1 - s_D(λ), so that one weight serves both. $(scheduler) " *
                   "breaks that at λ=$l.")
         end
@@ -2133,52 +2139,62 @@ function pme_lambda_mesh_weight(scheduler::Union{GROMACSLambdaABFEScheduler, GRO
     return λ
 end
 
+# A `MeshEwaldλ` from a function that builds the mesh for the scheduler of an end state
+function mesh_ewald_λ(build_mesh, scheduler, λ::T, atoms) where T
+    if !scheduler.dual
+        error(" $(scheduler) has dual=false which results in single topology." *
+             "PME_λ and ESP_λ only work for dual topology. Use a dual GROMACS scheduler, " *
+             "or `PME` or `ESP` with a different lambda scheduler.")
+    end
+    mesh_w = pme_lambda_mesh_weight(scheduler, λ, Val(T))
+    mesh = build_mesh(EndStateScheduler(scheduler, zero(T)))
+    return MeshEwaldλ(mesh, scheduler, mesh_w, end_state_charges(mesh, atoms, scheduler))
+end
+
 function PME_λ(dist_cutoff, atoms, boundary; error_tol=0.0005, order=5,
                ϵr=1.0, coulomb_const=coulomb_const, fixed_charges=true, mesh_dims=nothing,
                scheduler=GROMACSLambdaABFEScheduler(dual=true), λ=0.0, grad_safe=false,
                n_threads::Integer=Threads.nthreads())
     T = typeof(ustrip(dist_cutoff))
-    if !scheduler.dual
-        error(" $(scheduler) has dual=false which results in single topology." *
-             "PME_λ only works for dual topology. Use a dual GROMACS scheduler, " *
-             "or `PME` with different lambda scheduler.")
+    return mesh_ewald_λ(scheduler, T(λ), atoms) do end_scheduler
+        PME(dist_cutoff, atoms, boundary; error_tol=error_tol, order=order, ϵr=ϵr,
+            coulomb_const=coulomb_const, fixed_charges=fixed_charges, mesh_dims=mesh_dims,
+            scheduler=end_scheduler, grad_safe=grad_safe, n_threads=n_threads)
     end
-    mesh_w = pme_lambda_mesh_weight(scheduler, T(λ), Val(T))
-    mesh = PME(dist_cutoff, atoms, boundary; error_tol=error_tol, order=order, ϵr=ϵr,
-               coulomb_const=coulomb_const, fixed_charges=fixed_charges, mesh_dims=mesh_dims,
-               scheduler=EndStateScheduler(scheduler, zero(T)), grad_safe=grad_safe,
-               n_threads=n_threads)
-    return pme_λ(mesh, scheduler, mesh_w, pme_λ_charge_sums(mesh, atoms, scheduler))
 end
 
-Base.zero(pme::PME_λ) = pme_λ(zero(pme.mesh), pme.scheduler, zero(pme.λ),
-                              (isnothing(pme.pc_sums) ? nothing : map(s -> zero.(s), pme.pc_sums)))
+function Base.zero(inter::MeshEwaldλ)
+    end_states = (isnothing(inter.end_states) ? nothing :
+                  map(charges -> map(zero_or_nothing, charges), inter.end_states))
+    return MeshEwaldλ(zero(inter.mesh), inter.scheduler, zero(inter.λ), end_states)
+end
 
-Base.:(==)(a::PME_λ, b::PME_λ) = a.mesh == b.mesh && a.scheduler == b.scheduler && a.λ == b.λ
+Base.:(==)(a::MeshEwaldλ, b::MeshEwaldλ) =
+    a.mesh == b.mesh && a.scheduler == b.scheduler && a.λ == b.λ
 
-Base.hash(a::PME_λ, h::UInt) = hash(a.λ, hash(a.scheduler, hash(a.mesh, h)))
+Base.hash(a::MeshEwaldλ, h::UInt) = hash(a.λ, hash(a.scheduler, hash(a.mesh, h)))
 
 #=
 The two end states are computed one after the other on the mesh of `PME`, with the charges of
 each. The energy, the forces and the virial of the mesh are all proportional to the Coulomb
 constant, so each state is weighted by scaling it.
 =#
-function ewald_pe_forces!(Fs, vir, inter::PME_λ{T}, atoms, coords, boundary, force_units,
+function ewald_pe_forces!(Fs, vir, inter::MeshEwaldλ{T}, atoms, coords, boundary, force_units,
                           energy_units, ::Val{needs_vir}, calculate_forces=true,
                           ::Val{needs_pe}=Val(true), ::Val{TH}=Val(Float64);
-                          n_threads::Integer=Threads.nthreads()) where {T, TH, needs_vir, needs_pe}
+                          n_threads::Integer=Threads.nthreads(),
+                          atom_order=nothing) where {T, TH, needs_vir, needs_pe}
     mesh, w = inter.mesh, inter.λ
-    sums_0, sums_1 = (isnothing(inter.pc_sums) ? ((nothing, nothing), (nothing, nothing)) :
-                                                 inter.pc_sums)
+    charges_0, charges_1 = (isnothing(inter.end_states) ? ((;), (;)) : inter.end_states)
     pe = zero(TH) * energy_units
-    for (λ_end, w_end, sums) in ((zero(T), 1 - w, sums_0), (one(T), w, sums_1))
+    for (λ_end, w_end, charges) in ((zero(T), 1 - w, charges_0), (one(T), w, charges_1))
         iszero(w_end) && continue
         mesh_end = replace_fields(mesh, (coulomb_const=w_end * mesh.coulomb_const,
                                   scheduler=EndStateScheduler(inter.scheduler, λ_end),
-                                  pc_sum=sums[1], pc_abs2_sum=sums[2]))
+                                  charges...))
         pe_end = ewald_pe_forces!(Fs, vir, mesh_end, atoms, coords, boundary, force_units,
                                   energy_units, Val(needs_vir), calculate_forces, Val(needs_pe),
-                                  Val(TH); n_threads=n_threads)
+                                  Val(TH); n_threads=n_threads, atom_order=atom_order)
         if needs_pe
             pe += pe_end
         end
@@ -2222,8 +2238,8 @@ mesh_conversion_kwargs(c, m::PME) = (order=m.order,)
 converted_split(c, m_new, m::PME) = replace_fields(m_new, (split=convert_component(c, m.split),))
 
 # The weight of the end states is kept from the original
-function convert_component(c::SystemConversion, pme::PME_λ)
-    mesh, scheduler = convert_component(c, pme.mesh), convert_component(c, pme.scheduler)
-    return pme_λ(mesh, scheduler, convert_component(c, pme.λ),
-                 pme_λ_charge_sums(mesh, c.atoms, scheduler))
+function convert_component(c::SystemConversion, inter::MeshEwaldλ)
+    mesh, scheduler = convert_component(c, inter.mesh), convert_component(c, inter.scheduler)
+    return MeshEwaldλ(mesh, scheduler, convert_component(c, inter.λ),
+                      end_state_charges(mesh, c.atoms, scheduler))
 end

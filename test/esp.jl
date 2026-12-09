@@ -486,8 +486,60 @@ end
     @test_throws ArgumentError ESP(rc, atoms, boundary; mesh_dims=(4, 4, 4))
     @test_throws ArgumentError ESP(rc, atoms, CubicBoundary(Inf, Inf, Inf))
     @test_throws ArgumentError PME(rc, atoms, CubicBoundary(Inf, Inf, Inf))
-    @test_throws "ESP is not supported in alchemical systems" AbsoluteFESystem(sys, 0.0, [1])
     if Threads.nthreads() > 1
         @test_throws ArgumentError forces(sys; n_threads=Threads.nthreads())
+    end
+end
+
+@testset "ESP in alchemical systems" begin
+    # The λ versions of ESP against those of PME, which differ by the accuracy of the methods.
+    #   With a soft core the states in between differ more, as the soft core acts on the
+    #   short-range part, whose shape is that of the split; the end states do not depend on it.
+    ff = MolecularForceField(joinpath.(ff_dir, ["amber14/tip3p.xml", "testing/benzene.xml"])...)
+    solute = collect(1:12)
+    E(s) = ustrip(potential_energy(s; n_threads=1))
+    F(s) = from_device(forces(s; n_threads=1))
+    rel(a, b) = sqrt(sum(sum(abs2, x .- y) for (x, y) in zip(a, b)) /
+                     sum(sum(abs2, y) for y in b))
+    for AT in array_list
+        setup(method) = System(joinpath(data_dir, "benzene_solv.pdb"), ff;
+                               nonbonded_method=method, dist_cutoff=1.0u"nm",
+                               center_coords=false, array_type=AT, float_type=Float64)
+        sys_esp, sys_pme = setup(SetupESP(error_tol=1e-5)), setup(SetupPME(error_tol=1e-5))
+        # ESP_λ with the GROMACS schedulers, otherwise one mesh with the charges scaled
+        for (scheduler, softcore, mesh_type) in (
+                    (Molly.GROMACSLambdaABFEScheduler(dual=true), :scaled, Molly.ESP_λ),
+                    (Molly.GROMACSLambdaABFEScheduler(dual=true), :beutler, Molly.ESP_λ),
+                    (Molly.DefaultLambdaScheduler(dual=true), :gapsys, ESP))
+            alch(sys, λ) = AbsoluteFESystem(sys, λ, solute; scheduler=scheduler,
+                                            coulomb_softcore=softcore)
+            esp_0, pme_0 = alch(sys_esp, 0.0), alch(sys_pme, 0.0)
+            @test any(i -> i isa mesh_type, esp_0.general_inters)
+            # Fully coupled, the λ versions give ESP, up to the fixed-point spreading of the
+            #   GPU, which only one of them may use
+            @test isapprox(E(esp_0), E(sys_esp); rtol=(AT <: Array ? 1e-10 : 1e-7))
+            @test rel(F(esp_0), F(sys_esp)) < (AT <: Array ? 1e-8 : 1e-6)
+            # Fully decoupled
+            esp_1, pme_1 = alch(sys_esp, 1.0), alch(sys_pme, 1.0)
+            @test isapprox(E(esp_1) - E(esp_0), E(pme_1) - E(pme_0); atol=1e-2)
+            @test rel(F(esp_1), F(pme_1)) < 1e-5
+            esp_λ = alch(sys_esp, 0.3)
+            if softcore == :scaled
+                pme_λ = alch(sys_pme, 0.3)
+                @test isapprox(E(esp_λ) - E(esp_0), E(pme_λ) - E(pme_0); atol=1e-2)
+                @test rel(F(esp_λ), F(pme_λ)) < 1e-5
+            end
+            @test isapprox(E(Molly.set_lambda!(System(esp_0), 0.3)), E(esp_λ); rtol=1e-12)
+            # The forces are the gradient of the energy, with the soft core as well
+            if AT == Array
+                rng = Xoshiro(3)
+                d = [i in solute ? randn(rng, SVector{3, Float64}) : zero(SVector{3, Float64})
+                     for i in 1:length(esp_λ)]
+                h = 1e-5
+                E_shift(x) = E(System(esp_λ; coords=esp_λ.coords .+ (x .* d) .* u"nm"))
+                F_d = sum(sum(ustrip.(f) .* di) for (f, di) in zip(F(esp_λ), d))
+                @test isapprox(-(E_shift(h) - E_shift(-h)) / 2h, F_d; rtol=1e-5)
+            end
+        end
     end
 end

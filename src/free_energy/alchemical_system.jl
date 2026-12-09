@@ -225,9 +225,6 @@ const softcore_dic = Dict(:beutler => BeutlerSoftCore(),
                           :scaled  => ScaledSoftCore())
                           
 function check_scheduler(scheduler, sys)
-    if any(inter isa ESP for inter in sys.general_inters)
-        throw(ArgumentError("ESP is not supported in alchemical systems, use PME"))
-    end
     if scheduler isa Union{GROMACSLambdaABFEScheduler, GROMACSLambdaRBFEScheduler} &&
                 !scheduler.dual
         msg = "the GROMACS schedulers mix the energies of the two end states, which is dual " *
@@ -297,6 +294,18 @@ function lambda_general_inters(sys, atoms, boundary, scheduler, global_λ)
                               order=inter.order, ϵr=inter.ϵr,
                               coulomb_const=inter.coulomb_const, mesh_dims=inter.mesh_dims,
                               fixed_charges=false, scheduler=scheduler))
+        elseif inter isa ESP
+            # The same split, window and mesh as the ESP of the system
+            esp_kwargs = (ϵr=inter.ϵr, coulomb_const=inter.coulomb_const,
+                          params=mesh_params(inter, inter.dist_cutoff, boundary))
+            if two_grid
+                push!(inters, ESP_λ(inter.dist_cutoff, to_device(atoms, AT), boundary;
+                                    esp_kwargs..., fixed_charges=!isnothing(inter.pc_sum),
+                                    scheduler=scheduler, λ=FT(global_λ)))
+            else
+                push!(inters, ESP(inter.dist_cutoff, to_device(atoms, AT), boundary;
+                                  esp_kwargs..., fixed_charges=false, scheduler=scheduler))
+            end
         elseif inter isa Ewald
             push!(inters, Ewald(inter.dist_cutoff; error_tol=inter.error_tol, ϵr=inter.ϵr,
                                 coulomb_const=inter.coulomb_const, scheduler=scheduler))
@@ -322,7 +331,8 @@ end
 Set the global λ of an alchemical system, as set up by [`AbsoluteFESystem`](@ref) or
 [`RelativeFESystem`](@ref), in place without rebuilding it.
 
-Only the λ of the alchemical atoms, the mesh weight of [`Molly.PME_λ`](@ref) and the
+Only the λ of the alchemical atoms, the mesh weight of [`Molly.PME_λ`](@ref) and
+[`Molly.ESP_λ`](@ref) and the
 precomputed factors of [`Molly.LJDispersionCorrectionλ`](@ref) and
 [`Molly.DExpDispersionCorrectionλ`](@ref) depend on λ; the neighbor masks, the interaction
 lists, the topology, the constraints and the virtual sites do not, which is what makes this much
@@ -345,7 +355,7 @@ function set_lambda!(sys::System, λ)
                            Atom(a.index, a.atom_type, a.mass, a.charge, a.σ, a.ϵ, FT(λ),
                                 a.alch_role) for a in from_device(sys.atoms)], array_type(sys))
     sys.general_inters = map(sys.general_inters) do inter
-        if inter isa PME_λ
+        if inter isa MeshEwaldλ
             pme_lambda_reweight(inter, λ)
         elseif inter isa LJDispersionCorrectionλ
             LJDispersionCorrectionλ(sys.atoms, inter.cutoff, MinimumMixing(), inter.σ_mix,
