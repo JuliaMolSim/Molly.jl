@@ -3,7 +3,7 @@
 ## Running tests
 
 We use [ParallelTestRunner.jl](https://github.com/JuliaTesting/ParallelTestRunner.jl) to run the tests in parallel across multiple threads.
-This allows different test groups to be run, for example `julia test/runtests.jl gradients` for the gradient tests or `julia test/runtests.jl \!gradients \!extra` for the non-gradient tests.
+This allows different test groups to be run, for example `julia test/runtests.jl gradients` for the gradient tests or `julia test/runtests.jl \!gradients \!extra \!reference` for the non-gradient tests.
 The tests will automatically include multithreading and/or GPU tests if multiple threads and/or a GPU are available.
 Warnings appearing at the start of the test run due to unavailable backends is expected.
 `test/runtests.jl` does not include all the tests, see the `test/extra` directory for more, though these extra tests do not need to be run for every change.

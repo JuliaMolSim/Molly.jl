@@ -146,7 +146,7 @@
             L = T(cbrt(n_atoms_large / 10))
             rng = Xoshiro(3)
             sys_large = System(
-                atoms=AT([Atom(index=i, mass=T(1.0), charge=T(0.0), σ=T(0.03), ϵ=T(1.0))
+                atoms=AT([Atom(index=i, mass=T(1.0), charge=T(0.0), σ=T(0.03), ϵ=T(1.0), λ=T(1.0))
                           for i in 1:n_atoms_large]),
                 coords=AT([L .* rand(rng, SVector{D, T}) for _ in 1:n_atoms_large]),
                 boundary=CubicBoundary(L),

@@ -1280,6 +1280,7 @@ end
                                                            dt) where {D, C}
     i = @index(Global, Linear)
     if i <= length(vels)
+        # Converting first avoids numerical instability
         vels[i] = vels[i] + uconvert.(unit(C), calc_accels(forces[i], masses[i]) * dt)
     end
 end

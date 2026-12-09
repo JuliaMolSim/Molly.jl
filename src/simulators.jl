@@ -132,6 +132,7 @@ function kick_velocities!(vels::AbstractVector{SVector{D, C}}, accels, forces, m
         if update_accels
             accels .= calc_accels.(forces, masses)
         end
+        # Converting first avoids numerical instability
         vels .+= (a -> uconvert.(unit(C), a * dt)).(accels)
     else
         velocity_force_step!(vels, forces, masses, dt)

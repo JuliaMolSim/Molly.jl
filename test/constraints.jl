@@ -459,7 +459,7 @@ end
         velocities = to_device(fill(SVector(T(0.0), T(0.0), T(0.0))u"nm * ps^-1",
                                     n_atoms), AT)
         atoms = to_device([
-            Atom(mass=atom_mass, σ=T(0.3)u"nm", ϵ=T(0.2)u"kJ * mol^-1")
+            Atom(mass=atom_mass, charge=T(0.0), σ=T(0.3)u"nm", ϵ=T(0.2)u"kJ * mol^-1", λ=T(1.0))
             for _ in 1:n_atoms
         ], AT)
         boundary = CubicBoundary(T(3.0)u"nm")
