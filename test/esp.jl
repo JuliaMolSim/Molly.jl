@@ -13,6 +13,10 @@ using Molly: ProlateFunction, prolate_eval, prolate_fourier, prolate_shape, Prol
         @test Molly.esp_shape(Float32(ε)) == c
         @test esp_width(ε) == P
     end
+    # Below the table, 2 more grid points per decade
+    @test esp_width(1e-6) == 10
+    @test esp_width(1e-7) == 12
+    @test esp_width(1e-8) == 14
 
     for c in (5.0, 10.29, 20.0)
         ψ = ProlateFunction(c)
@@ -146,5 +150,277 @@ end
             @test isapprox(E, E_ref; atol=10ε * abs(E_ref))
             @test maximum(norm.(Fs .- F_ref)) < 10ε * F_scale
         end
+    end
+end
+
+@testset "ESP" begin
+    ke = 138.935458
+    rc = 0.9
+    sides = SVector(2.1, 2.2, 2.3)
+    boundary = CubicBoundary(sides...)
+    rng = Xoshiro(11)
+    n_atoms = 30
+    coords = [SVector{3}(rand(rng, 3) .* sides) for _ in 1:n_atoms]
+    qs = [rand(rng) - 0.5 for _ in 1:n_atoms]
+    atoms = [Atom(charge=q, mass=1.0) for q in qs]
+    sys_ref = System(atoms=atoms, coords=coords, boundary=boundary,
+                     pairwise_inters=(CoulombEwald(dist_cutoff=rc, error_tol=1e-12,
+                                      coulomb_const=ke, use_neighbors=false,
+                                      approximate_erfc=false),),
+                     general_inters=(Ewald(rc; error_tol=1e-12, coulomb_const=ke),),
+                     energy_units=NoUnits, force_units=NoUnits)
+    E_ref = potential_energy(sys_ref)
+    F_ref = forces(sys_ref)
+    F_norm = sqrt(sum(sum(abs2, f) for f in F_ref))
+
+    # Float32 rounding limits the force error to about 5e-6
+    atoms32 = [Atom(charge=0.5f0, mass=1.0f0), Atom(charge=-0.5f0, mass=1.0f0)]
+    @test_logs (:warn, r"Float32") match_mode=:any ESP(0.9f0, atoms32,
+                    CubicBoundary(2.1f0, 2.2f0, 2.3f0); error_tol=1e-6, n_threads=1)
+
+    # Float32 does not reach 1e-7
+    for AT in array_list, T in (Float64, Float32), tol in (1e-3, 1e-5, 1e-7)
+        T == Float32 && tol < 1e-6 && continue
+        sys = System(
+            atoms=to_device([Atom(charge=T(q), mass=one(T)) for q in qs], AT),
+            coords=to_device([SVector{3, T}(c) for c in coords], AT),
+            boundary=CubicBoundary(T.(sides)...),
+            pairwise_inters=(CoulombProlate(dist_cutoff=T(rc), error_tol=T(tol),
+                                            coulomb_const=T(ke), use_neighbors=false),),
+            general_inters=(ESP(T(rc), to_device([Atom(charge=T(q), mass=one(T)) for q in qs], AT),
+                                CubicBoundary(T.(sides)...); error_tol=tol,
+                                coulomb_const=T(ke), n_threads=1),),
+            energy_units=NoUnits,
+            force_units=NoUnits,
+        )
+        esp = sys.general_inters[1]
+        @test all(<=(16), esp.mesh_dims)
+        E = potential_energy(sys; n_threads=1)
+        F = from_device(forces(sys; n_threads=1))
+        @test abs(E - E_ref) < tol * abs(E_ref)
+        @test sqrt(sum(sum(abs2, Float64.(F[i]) .- F_ref[i]) for i in 1:n_atoms)) < tol * F_norm
+    end
+
+    # Pair, exclusion and mesh terms together, set up from a file
+    for AT in array_list
+        sys_pme = System(joinpath(data_dir, "6mrr_equil.pdb"),
+                         MolecularForceField(joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...; units=false);
+                         array_type=AT, nonbonded_method=SetupPME(error_tol=1e-5),
+                         units=false)
+        sys_esp = System(joinpath(data_dir, "6mrr_equil.pdb"),
+                         MolecularForceField(joinpath.(ff_dir, ["ff99SBildn.xml", "tip3p.xml"])...; units=false);
+                         array_type=AT, nonbonded_method=SetupESP(error_tol=1e-4),
+                         units=false)
+        @test any(i -> i isa CoulombProlate, sys_esp.pairwise_inters)
+        @test any(l -> l isa InteractionList2Atoms && eltype(l.inters) == ProlateExclusion,
+                  sys_esp.specific_inter_lists)
+        F_pme = from_device(forces(sys_pme))
+        F_esp = from_device(forces(sys_esp))
+        @test sqrt(sum(sum(abs2, F_esp[i] .- F_pme[i]) for i in eachindex(F_pme)) /
+                   sum(sum(abs2, f) for f in F_pme)) < 1e-4
+        @test isapprox(potential_energy(sys_esp), potential_energy(sys_pme); rtol=1e-5)
+
+    end
+
+    # The virial is minus the strain derivative of the energy
+    q_vir = qs .- sum(qs) / n_atoms
+    atoms_vir = [Atom(charge=q, mass=1.0) for q in q_vir]
+    pw_vir = CoulombProlate(dist_cutoff=rc, error_tol=1e-5, coulomb_const=ke, use_neighbors=false)
+    esp_vir = ESP(rc, atoms_vir, boundary; error_tol=1e-5, coulomb_const=ke, n_threads=1)
+    strained(s) = System(atoms=atoms_vir, coords=[c .* s for c in coords],
+                         boundary=CubicBoundary((sides .* s)...), pairwise_inters=(pw_vir,),
+                         general_inters=(esp_vir,), energy_units=NoUnits, force_units=NoUnits)
+    W = virial(strained(SVector(1.0, 1.0, 1.0)); n_threads=1)
+    δ = 1e-6
+    for d in 1:3
+        e = SVector(ntuple(i -> i == d ? δ : 0.0, 3))
+        dE = (potential_energy(strained(1 .+ e); n_threads=1) -
+              potential_energy(strained(1 .- e); n_threads=1)) / 2δ
+        @test isapprox(W[d, d], -dE; rtol=1e-6)
+    end
+
+    # Converting a system to another float type or device gives the system built directly
+    #   from the same values, which are those of the Float32 system
+    function esp_system(T, AT)
+        atoms_T = to_device([Atom(charge=T(Float32(q)), mass=one(T)) for q in qs], AT)
+        boundary_T = CubicBoundary(T.(Float32.(sides))...)
+        rc_T, ke_T, tol = T(Float32(rc)), T(Float32(ke)), Float64(Float32(1e-4))
+        return System(
+            atoms=atoms_T,
+            coords=to_device([SVector{3, T}(Float32.(c)) for c in coords], AT),
+            boundary=boundary_T,
+            pairwise_inters=(CoulombProlate(dist_cutoff=rc_T, error_tol=tol, coulomb_const=ke_T,
+                                            use_neighbors=false),),
+            general_inters=(ESP(rc_T, atoms_T, boundary_T; error_tol=tol, coulomb_const=ke_T,
+                                n_threads=1),),
+            energy_units=NoUnits,
+            force_units=NoUnits,
+        )
+    end
+    sys_32 = esp_system(Float32, Array)
+    for AT in array_list, T in (Float64, Float32)
+        sys_conv = System(sys_32; float_type=T, array_type=AT)
+        sys_native = esp_system(T, AT)
+        @test sys_conv.general_inters[1].mesh_dims == sys_native.general_inters[1].mesh_dims
+        @test sys_conv.pairwise_inters[1].split == sys_native.pairwise_inters[1].split
+        F_conv = from_device(forces(sys_conv; n_threads=1))
+        F_native = from_device(forces(sys_native; n_threads=1))
+        @test sqrt(sum(sum(abs2, F_conv[i] .- F_native[i]) for i in 1:n_atoms)) <
+              (T == Float32 ? 1e-6 : 1e-12) * F_norm
+    end
+end
+
+@testset "ESP usage" begin
+    ke = 138.935458
+    rc = 0.9
+    rng = Xoshiro(12)
+    n_atoms = 30
+    qs = [rand(rng) - 0.5 for _ in 1:n_atoms]
+    atoms = [Atom(charge=q, mass=1.0) for q in qs]
+    rel(F, F_ref) = sqrt(sum(sum(abs2, F[i] .- F_ref[i]) for i in eachindex(F_ref)) /
+                         sum(sum(abs2, f) for f in F_ref))
+    function esp_system(boundary, coords, AT=Array; tol=1e-4, k=ke, kwargs...)
+        atoms_dev = to_device(atoms, AT)
+        return System(atoms=atoms_dev, coords=to_device(coords, AT), boundary=boundary,
+                      pairwise_inters=(CoulombProlate(dist_cutoff=rc, error_tol=tol,
+                                                      coulomb_const=k, use_neighbors=false),),
+                      general_inters=(ESP(rc, atoms_dev, boundary; error_tol=tol,
+                                          coulomb_const=k, kwargs...),),
+                      energy_units=NoUnits, force_units=NoUnits)
+    end
+
+    # Triclinic box against PME converged to far below the tolerance
+    boundary_tri = TriclinicBoundary(SVector(2.2, 0.0, 0.0), SVector(0.6, 2.1, 0.0),
+                                     SVector(-0.4, 0.5, 2.3))
+    coords_tri = [sum(boundary_tri.basis_vectors .* rand(rng, 3)) for _ in 1:n_atoms]
+    sys_pme = System(atoms=atoms, coords=coords_tri, boundary=boundary_tri,
+                     pairwise_inters=(CoulombEwald(dist_cutoff=rc, error_tol=1e-9,
+                                      coulomb_const=ke, use_neighbors=false,
+                                      approximate_erfc=false),),
+                     general_inters=(PME(rc, atoms, boundary_tri; error_tol=1e-9, order=10,
+                                         coulomb_const=ke, n_threads=1),),
+                     energy_units=NoUnits, force_units=NoUnits)
+    F_ref = forces(sys_pme; n_threads=1)
+    E_ref = potential_energy(sys_pme; n_threads=1)
+    W_ref = virial(sys_pme; n_threads=1)
+    # The virial sums the force errors weighted by the distances, so its bound is wider
+    for AT in array_list, tol in (1e-4, 1e-6)
+        sys_tri = esp_system(boundary_tri, coords_tri, AT; tol=tol, n_threads=1)
+        @test rel(from_device(forces(sys_tri; n_threads=1)), F_ref) < 2 * tol
+        @test isapprox(potential_energy(sys_tri; n_threads=1), E_ref; rtol=tol)
+        @test isapprox(virial(sys_tri; n_threads=1), W_ref; rtol=10 * tol)
+    end
+
+    sides = SVector(2.1, 2.2, 2.3)
+    boundary = CubicBoundary(sides...)
+    coords = [SVector{3}(rand(rng, 3) .* sides) for _ in 1:n_atoms]
+    sys = esp_system(boundary, coords; n_threads=1)
+    F = forces(sys; n_threads=1)
+    E = potential_energy(sys; n_threads=1)
+
+    # Threads on the CPU, and charges that may change
+    if Threads.nthreads() > 1
+        sys_thr = esp_system(boundary, coords; n_threads=Threads.nthreads())
+        @test rel(forces(sys_thr), F) < 1e-12
+    end
+    for AT in array_list
+        sys_q = esp_system(boundary, coords, AT; fixed_charges=false, n_threads=1)
+        @test rel(from_device(forces(sys_q; n_threads=1)), F) < 1e-6
+        @test isapprox(potential_energy(sys_q; n_threads=1), E; rtol=1e-6)
+    end
+
+    # Units
+    atoms_u = [Atom(charge=q, mass=1.0u"g/mol") for q in qs]
+    sys_u = System(atoms=atoms_u, coords=coords .* u"nm", boundary=CubicBoundary((sides .* u"nm")...),
+                   pairwise_inters=(CoulombProlate(dist_cutoff=rc * u"nm", error_tol=1e-4,
+                                                   use_neighbors=false),),
+                   general_inters=(ESP(rc * u"nm", atoms_u, CubicBoundary((sides .* u"nm")...);
+                                       error_tol=1e-4, n_threads=1),))
+    @test unit(potential_energy(sys_u; n_threads=1)) == u"kJ * mol^-1"
+    F_u = forces(sys_u; n_threads=1)
+    @test unit(F_u[1][1]) == u"kJ * mol^-1 * nm^-1"
+    sys_nou = esp_system(boundary, coords; k=ustrip(Molly.coulomb_const), n_threads=1)
+    @test rel(ustrip.(F_u), forces(sys_nou; n_threads=1)) < 1e-10
+
+    # Copies are independent and give the same forces
+    esp = sys.general_inters[1]
+    esp_copy = deepcopy(esp)
+    @test esp_copy == esp
+    @test hash(esp_copy) == hash(esp)
+    @test esp_copy.charge_grid !== esp.charge_grid
+    @test rel(forces(deepcopy(sys); n_threads=1), F) < 1e-12
+
+    # One set of parameters shared by the three interactions
+    params = Molly.esp_params(1e-4, rc, boundary)
+    @test params.split == sys.pairwise_inters[1].split
+    pw_p = CoulombProlate(dist_cutoff=rc, coulomb_const=ke, use_neighbors=false, params=params)
+    esp_p = ESP(rc, atoms, boundary; coulomb_const=ke, n_threads=1, params=params)
+    @test pw_p.split === params.split
+    @test esp_p.split.split === params.split
+    @test Molly.ProlateExclusionData(rc; coulomb_const=ke, params=params).split === params.split
+    @test esp_p == sys.general_inters[1]
+    sys_p = System(sys; pairwise_inters=(pw_p,), general_inters=(esp_p,))
+    @test rel(forces(sys_p; n_threads=1), F) < 1e-12
+    # A Float32 interaction fits the split again in Float32
+    @test eltype(CoulombProlate(dist_cutoff=Float32(rc), params=params).split.g) == Float32
+    # A setting given alongside `params` that contradicts it is an error: the tolerance and
+    #   mesh of the mesh term, the cutoff of the pairwise term, the tolerance of the exclusions
+    @test_throws ArgumentError ESP(rc, atoms, boundary; error_tol=1e-3, params=params)
+    @test_throws ArgumentError ESP(rc, atoms, boundary; mesh_dims=(32, 32, 32), params=params)
+    @test_throws ArgumentError CoulombProlate(dist_cutoff=1.0, params=params)
+    @test_throws ArgumentError Molly.ProlateExclusionData(rc; error_tol=1e-3, params=params)
+
+    # Changes of the box after ESP was built. At 0.75 and 0.9 the box has shrunk past the
+    #   range of the fit of ĉ, which is fitted again without a message; at 1.05 the box has
+    #   grown but the mesh still meets the tolerance. Each gives the forces of an ESP built
+    #   for the new box
+    for scale in (0.75, 0.9, 1.05)
+        boundary_s = CubicBoundary((scale .* sides)...)
+        coords_s = [c .* scale for c in coords]
+        sys_s = System(sys; boundary=boundary_s, coords=coords_s)
+        F_s = forces(sys_s; n_threads=1)
+        F_fresh = forces(esp_system(boundary_s, coords_s; n_threads=1); n_threads=1)
+        @test rel(F_s, F_fresh) < 5e-4
+    end
+    sys_r = esp_system(boundary, coords; n_threads=1)
+    ω_max = sys_r.general_inters[1].split.fourier[].ω_max
+    sys_r = System(sys_r; boundary=CubicBoundary((0.75 .* sides)...),
+                   coords=[c .* 0.75 for c in coords])
+    forces(sys_r; n_threads=1)
+    @test sys_r.general_inters[1].split.fourier[].ω_max > ω_max
+    # Grown so much that the mesh is far too coarse
+    sys_large = System(sys; boundary=CubicBoundary((1.6 .* sides)...),
+                       coords=[c .* 1.6 for c in coords])
+    @test_throws ArgumentError forces(sys_large; n_threads=1)
+    # A shear of the box that keeps the lengths the box check compares can still take |m| past
+    #   the range of the fit, so the fit is checked against the reciprocal box. Swapping the
+    #   sign of the tilt keeps every length of the box but changes its reciprocal vectors
+    tri_sheared(s) = TriclinicBoundary(SVector(2.2, 0.0, 0.0), SVector(s * 1.1, 2.1, 0.0),
+                                       SVector(s * 1.1, s * 1.05, 2.3))
+    fracs = [rand(rng, 3) for _ in 1:n_atoms]
+    coords_in(b) = [sum(b.basis_vectors .* f) for f in fracs]
+    boundary_0, boundary_sh = tri_sheared(1.0), tri_sheared(-1.0)
+    R_sh, L_sh = Molly.esp_box(boundary_sh)
+    @test Molly.esp_box(boundary_0)[2] == L_sh
+    sys_0 = esp_system(boundary_0, coords_in(boundary_0); n_threads=1)
+    forces(sys_0; n_threads=1)
+    esp_0 = sys_0.general_inters[1]
+    ω_max = esp_0.split.fourier[].ω_max
+    # The sheared box needs a wider fit, which the forces call makes
+    @test Molly.esp_ω_max(rc, R_sh, esp_0.mesh_dims, 1.0) > ω_max
+    sys_sh = System(sys_0; boundary=boundary_sh, coords=coords_in(boundary_sh))
+    F_sh = forces(sys_sh; n_threads=1)
+    @test sys_sh.general_inters[1].split.fourier[].ω_max > ω_max
+    F_fresh = forces(esp_system(boundary_sh, coords_in(boundary_sh); n_threads=1); n_threads=1)
+    @test rel(F_sh, F_fresh) < 5e-4
+
+    # Unsupported uses
+    @test_throws ArgumentError ESP(rc, atoms, boundary; grad_safe=true)
+    @test_throws ArgumentError ESP(rc, atoms, boundary; mesh_dims=(4, 4, 4))
+    @test_throws ArgumentError ESP(rc, atoms, CubicBoundary(Inf, Inf, Inf))
+    @test_throws ArgumentError PME(rc, atoms, CubicBoundary(Inf, Inf, Inf))
+    @test_throws "ESP is not supported in alchemical systems" AbsoluteFESystem(sys, 0.0, [1])
+    if Threads.nthreads() > 1
+        @test_throws ArgumentError forces(sys; n_threads=Threads.nthreads())
     end
 end

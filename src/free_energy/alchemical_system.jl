@@ -225,6 +225,9 @@ const softcore_dic = Dict(:beutler => BeutlerSoftCore(),
                           :scaled  => ScaledSoftCore())
                           
 function check_scheduler(scheduler, sys)
+    if any(inter isa ESP for inter in sys.general_inters)
+        throw(ArgumentError("ESP is not supported in alchemical systems, use PME"))
+    end
     if scheduler isa Union{GROMACSLambdaABFEScheduler, GROMACSLambdaRBFEScheduler} &&
                 !scheduler.dual
         msg = "the GROMACS schedulers mix the energies of the two end states, which is dual " *

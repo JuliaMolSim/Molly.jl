@@ -399,7 +399,7 @@ end
     ESPParams
 
 The parameters of Ewald summation with prolates, found by [`esp_params`](@ref) and shared by
-`ESP`, `CoulombProlate` and `ProlateExclusionData` through their
+[`ESP`](@ref), [`CoulombProlate`](@ref) and [`ProlateExclusionData`](@ref) through their
 `params` keyword argument, so that the three use the same split.
 
 `error_tol` and `dist_cutoff` are those the parameters were found for, `c` is the shape of
