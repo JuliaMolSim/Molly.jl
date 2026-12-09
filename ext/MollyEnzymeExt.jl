@@ -1172,9 +1172,10 @@ end
         i0 = li - 1
         kz, r = i0 % nzh, i0 ÷ nzh
         ky, kx = r % mesh_dims[2], r ÷ mesh_dims[2]
-        # The primal leaves the k = 0 point alone and writes a zero energy for it, so its
-        # cotangent passes straight through
-        if !(iszero(kx) && iszero(ky) && iszero(kz))
+        # The primal sets the k = 0 point and its energy to zero, so its cotangent is zero
+        if iszero(kx) && iszero(ky) && iszero(kz)
+            drecip_grid[li] = zero(eltype(drecip_grid))
+        else
             weight, _, eterm_nou, _, _, _, _ = Molly.recip_conv_terms(bsm_x, bsm_y, bsm_z,
                         recip_box, mesh_dims, energy_units, f_div_ϵr, factor, boxfactor,
                         kx, ky, kz, TV)

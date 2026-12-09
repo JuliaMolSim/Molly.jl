@@ -178,4 +178,14 @@ function Molly.wait_check_result!(::CUDABackend, event::CuEvent, scratch)
     return scratch.result_host
 end
 
+# Without the input copy of `mul!`, the internal function was renamed in CUDA.jl 6.6
+function Molly.destructive_bfft!(charge_grid::CuArray, recip_grid::CuArray, bfft_plan)
+    @static if isdefined(CUDA.cuFFT, :unsafe_execute!)
+        CUDA.cuFFT.unsafe_execute!(bfft_plan, recip_grid, charge_grid)
+    else
+        CUDA.cuFFT.execute!(bfft_plan, recip_grid, charge_grid)
+    end
+    return charge_grid
+end
+
 end

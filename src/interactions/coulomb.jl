@@ -1740,6 +1740,13 @@ end
 
 to_device(x::CoulombReactionFieldExclusionData, ::Type{AT}) where AT = x
 
+#=
+Whether the data of an exclusion correction scale the charges with its `scheduler`, which
+the alchemical setup replaces and the free energy code checks for varying charges.
+=#
+scales_charges(data) = false
+scales_charges(::CoulombReactionFieldExclusionData) = true
+
 # The same charge product as the Ewald exclusions
 @inline function reaction_field_exclusion_qq(data, atom_i, atom_j)
     T = float(typeof(ustrip(data.dist_cutoff)))
