@@ -868,12 +868,6 @@ for (N, IL) in ((1, :InteractionList1Atoms), (2, :InteractionList2Atoms),
     end
 end
 
-@inline inter_list_indices(il::InteractionList1Atoms) = (il.is,)
-@inline inter_list_indices(il::InteractionList2Atoms) = (il.is, il.js)
-@inline inter_list_indices(il::InteractionList3Atoms) = (il.is, il.js, il.ks)
-@inline inter_list_indices(il::InteractionList4Atoms) = (il.is, il.js, il.ks, il.ls)
-@inline inter_list_indices(il::InteractionList5Atoms) = (il.is, il.js, il.ks, il.ls, il.ms)
-
 function EnzymeRules.augmented_primal(config::RevConfig,
                                       func::Const{typeof(Molly.specific_pe_gpu!)},
                                       ::Type{RT}, pe_vec_nounits::Annotation,
@@ -906,7 +900,7 @@ function EnzymeRules.reverse(config::RevConfig,
         kernel!(coords.val, whole_shadow(coords), atoms.val, whole_shadow(atoms),
                 il.inters, grad_shadow(inter_list, :inters), velocities.val,
                 whole_shadow(velocities), il.data, grad_shadow(inter_list, :data),
-                boundary.val, step_n.val, inter_list_indices(il)...,
+                boundary.val, step_n.val, Molly.inter_list_indices(il)...,
                 Val(energy_units.val), dpe_vec; ndrange=length(il))
     end
     return ntuple(Returns(nothing), Val(9))
@@ -947,7 +941,7 @@ function EnzymeRules.reverse(config::RevConfig,
         kernel!(coords.val, whole_shadow(coords), atoms.val, whole_shadow(atoms),
                 il.inters, grad_shadow(inter_list, :inters), velocities.val,
                 whole_shadow(velocities), il.data, grad_shadow(inter_list, :data),
-                boundary.val, step_n.val, inter_list_indices(il)...,
+                boundary.val, step_n.val, Molly.inter_list_indices(il)...,
                 Val(force_units.val), Val(D), dfs_mat; ndrange=length(il))
     end
     return ntuple(Returns(nothing), Val(11))
@@ -1468,7 +1462,7 @@ function specific_adjoint!(rev_kernel_for, sys, prim, step_n, specific_inter_lis
                                         Molly.gpu_threads_specific(length(inter_list)))
         kernel!(pcoords, dcoords, patoms, datoms, inter_list.inters, dsil_inters[i],
                 pvels, dvelocities, inter_list.data, nothing, sys.boundary,
-                step_n, inter_list_indices(inter_list)..., extra..., seed_arg;
+                step_n, Molly.inter_list_indices(inter_list)..., extra..., seed_arg;
                 ndrange=length(inter_list))
     end
     return nothing
