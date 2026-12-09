@@ -1,5 +1,53 @@
 # Molly.jl release notes
 
+## v1.0.0 - Dec 2026
+
+This is the first release of Molly considered stable and production-ready. It contains a large number of changes including new free energy and enhanced sampling methods, ReaxFF and machine learning potentials, new constraint algorithms, and significant performance improvements on CPU and multiple GPU backends. Only the main changes are listed here, see the documentation for details.
+
+### Breaking changes
+- During system setup from a file, the `nonbonded_method`, `implicit_solvent` and `constraint_algorithm` keyword arguments take setup types such as `SetupPME`, `SetupImplicitSolventGBN2` and `SetupSETTLE` rather than symbols. The default `nonbonded_method` is now `SetupCoulombReactionField()`. The float type is given with the `float_type` keyword argument, defaulting to `Float32` on GPU and `Float64` on CPU, rather than to `MolecularForceField`.
+- Pairwise interactions now use the neighbor list by default. `NoNeighborFinder` and `NoCoupling` are removed in favour of `nothing`.
+- `TemperatureREMD` and `HamiltonianREMD` are replaced by a single `ReplicaExchangeMD` simulator, and `ReplicaSystem` is constructed from thermodynamic states.
+- The gradient interface is changed, with `extract_parameters`, `inject_gradients` and `ParameterPlan` now working for all interactions and handling units.
+- Mixing and shortcut functions are now structs, Ewald exclusions are calculated by the separate `EwaldExclusion` specific interaction, and soft core interactions take λ from the new `λ` field of `Atom` rather than as an argument, with different default `α` values. `RBTorsion` takes the Ryckaert-Bellemans coefficients `c0` to `c5` rather than `f1` to `f4`.
+- Setup from GROMACS files is removed.
+- Some names are no longer exported, though many are public and can be accessed with the `Molly.` prefix. Some arguments are renamed, for example the `:skipzero` option to `run_loggers` is now `:skipstart`.
+- Neighbor lists are rebuilt automatically when atoms have moved far enough. The previous behaviour of rebuilding after a given number of steps can be selected using `auto_update=false`. `CellListMapNeighborFinder` takes a `boundary` rather than a `unit_cell`.
+- Setup from a file applies the long-range dispersion correction for Lennard-Jones force fields by default, and constraints use SETTLE for rigid water and LINCS otherwise rather than SHAKE/RATTLE by default. `BerendsenBarostat` and `CRescaleBarostat` couple every 30 steps by default rather than every step.
+- Custom specific interactions receive a trailing `data` argument in `force` and `potential_energy`, and custom pairwise interactions receive velocities only if `Molly.pairwise_uses_velocity` returns `true`. The argument order of `log_property!` and `apply_loggers!` is changed, which affects custom loggers.
+- Force field files are reorganised, and `Molly.data_dir()` and `Molly.force_field_dir()` give the data and force field directories.
+- Couplers can no longer be passed to `StormerVerlet`.
+
+### New features
+- Relative and absolute free energy calculations are supported via `RelativeFESystem` and `AbsoluteFESystem`, with alchemical setup validated against OpenFE. Free energies can be calculated with the accelerated weight histogram method (`AWHSimulation`), Times Square sampling (`TSSSimulation`), metadynamics (`Metadynamics`) and replica exchange, and combined with `ThermodynamicCycle`. A Newton solver is added for MBAR, and PMF deconvolution and reweighting are added.
+- Replica exchange MD can run on GPUs, including multiple GPUs via Distributed.jl.
+- The ReaxFF potential is added with charge equilibration, on CPU and GPU.
+- The ANI-2x neural network potential is available natively as `ANIPotential` when Lux.jl and HDF5.jl are loaded. `ASECalculator` supports triclinic boxes and the virial.
+- The LINCS and SETTLE constraint algorithms are added and constraints contribute to the virial.
+- Hydrogen mass repartitioning is available with the `hydrogen_mass` keyword argument during setup.
+- The `FIREMinimizer` and `LBFGSMinimizer` energy minimizers, the `MTSIntegrator` and `MTSLangevinIntegrator` multiple time step integrators, and dissipative particle dynamics are added. `NoseHoover` now implements Nosé-Hoover chains.
+- CHARMM and recent AMBER force fields are supported via `CMAPTorsion`, `HarmonicTorsion`, `LennardJones14` and NBFix terms. Common force fields including AMBER14, GAFF, CHARMM36, a99SB-disp and water models are included.
+- The double exponential potential, long-range dispersion corrections, `PolynomialCutoff` and `LocalCoordinatesSite` virtual sites are added. The reaction field method gains exclusion corrections, a solute dielectric and conducting boundary conditions, and soft core potentials can be used with reaction field, Ewald and PME.
+- `GPUCellListNeighborFinder`, an O(N) cell list optimised for GPUs, is added. Excluded pairs for neighbor lists are stored sparsely so memory grows linearly with system size.
+- The tiled GPU kernels run on AMD, Intel and Apple GPUs as well as NVIDIA GPUs, and Metal is better supported.
+- Custom Enzyme reverse rules make gradients faster and more robust on CPU and GPU, including with PME.
+- `simulate!` can run for a given simulation time and can show a progress bar. Simulations can check for NaN values gracefully, with this behaviour on by default on CPU.
+- Quantities like the potential energy and virial can be accumulated in a higher precision float type with `float_type_high`, which is `Float64` by default on all backends that support it.
+- A `System` can be converted to a different float type, unit setting or device with the copy constructor.
+- Functions that generate random numbers for many atoms at once use the Philox algorithm, giving the same random numbers on all backends.
+- Errors are more informative and `show` methods are added for many types.
+
+### Performance improvements
+- GPU simulation is significantly faster, including fast math for `Float32` and specific and general interactions running alongside pairwise interactions. The launch parameters of the tiled GPU kernels are tuned during setup from a file, or with `optimize_tile_launch_config!`. Non-NVIDIA GPUs now use the fast tiled GPU kernels. The number of atoms that can run on one GPU is significantly increased.
+- CPU simulation is significantly faster due to better use of multithreading.
+- PME, implicit solvent, constraints, virtual sites, virial calculation, barostats, system setup from a file and gradient calculation are faster on CPU and GPU.
+
+### Bug fixes
+- Bugs in implicit solvent are fixed.
+- Bugs in virial calculation on GPU, triclinic boxes with negative coordinates, duplicate pairs from `CellListMapNeighborFinder` and race conditions in GPU kernels are fixed.
+- Bugs in MBAR uncertainties, degrees of freedom with constraints and minimization with constraints are fixed.
+- Bugs where gradients were silently lost with Enzyme are fixed.
+
 ## v0.23.3 - Feb 2026
 
 ### New features

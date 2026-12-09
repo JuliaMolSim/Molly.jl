@@ -5,6 +5,8 @@ See [the documentation](https://juliamolsim.github.io/Molly.jl/stable) for more 
 """
 module Molly
 
+# Come with us now on a journey through time and space
+
 using Reexport
 @reexport using StaticArrays
 @reexport using Unitful

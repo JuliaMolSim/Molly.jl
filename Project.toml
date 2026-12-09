@@ -1,6 +1,6 @@
 name = "Molly"
 uuid = "aa0f7f06-fcc0-5ec4-a7f3-a573f33f9c4c"
-version = "0.23.3"
+version = "1.0.0"
 authors = ["Joe G Greener <jgreener@hotmail.co.uk>"]
 
 [deps]
