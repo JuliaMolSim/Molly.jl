@@ -182,6 +182,19 @@ function drift_constrain_wrap!(sys, coord_storage, vel_storage, dt, fused::Bool;
     return sys
 end
 
+#=
+Input velocities, for example random velocities or those from a leapfrog integrator, may
+have components along the constraints, which the first step of a simulator removes.
+Removing them before the first step gives the loggers before the first step a kinetic
+energy consistent with that of later steps, and does not change the trajectory.
+=#
+function constrain_input_velocities!(sys; n_threads::Integer, strictness)
+    if length(sys.constraints) > 0
+        apply_velocity_constraints!(sys; n_threads=n_threads, strictness=strictness)
+    end
+    return sys
+end
+
 isnan_svec(sv) = any(isnan, sv)
 isnan_svec_array(svs) = any(isnan_svec, svs) # On CPU this is faster than AcceleratedKernels
 isnan_svec_array(svs::AbstractGPUArray) = AcceleratedKernels.any(isnan_svec, svs)
@@ -951,6 +964,8 @@ constraint_virial_integrator_factor(sim::VelocityVerlet) = 2
                                n_threads=n_threads)
     forces_t, forces_t_dt = zero_forces(sys), zero_forces(sys)
     buffers = init_buffers!(sys, n_threads)
+    using_constraints = (length(sys.constraints) > 0)
+    constrain_input_velocities!(sys; n_threads=n_threads, strictness=strictness)
     needs_vir_init = needs_virial_on_step(needs_vir, needs_vir_steps, init_step)
     forces!(forces_t, sys, neighbors, init_step, buffers, Val(needs_vir_init);
             n_threads=n_threads, visit_state=true, strictness=strictness)
@@ -960,7 +975,6 @@ constraint_virial_integrator_factor(sim::VelocityVerlet) = 2
                                      n_threads=n_threads, strictness=strictness)
     apply_loggers!(sys, neighbors, init_step, buffers, run_loggers == true; n_threads=n_threads,
                    strictness=strictness, current_forces=forces_t)
-    using_constraints = (length(sys.constraints) > 0)
     cons_coord_storage = (using_constraints ? zero(sys.coords) : nothing)
     cons_vel_storage = (using_constraints ? zero(sys.velocities) : nothing)
     dt_div2 = sim.dt / 2
@@ -1239,6 +1253,9 @@ The leapfrog Verlet integrator.
 
 This is a leapfrog integrator, so the velocities are offset by half a time step
 behind the positions.
+The input velocities are taken to be half a time step behind the input coordinates,
+and the velocities of the system after the simulation are half a time step behind the
+coordinates.
 
 # Arguments
 - `dt::T`: the time step of the simulation.
@@ -1278,6 +1295,7 @@ end
     forces_t = zero_forces(sys)
     accels_t = calc_accels.(forces_t, masses(sys))
     buffers = init_buffers!(sys, n_threads)
+    constrain_input_velocities!(sys; n_threads=n_threads, strictness=strictness)
     needs_vir_init = needs_virial_on_step(needs_vir, needs_vir_steps, init_step)
     if needs_vir_init
         forces!(forces_t, sys, neighbors, init_step, buffers, Val(true); n_threads=n_threads,
@@ -1392,6 +1410,7 @@ end
     forces_t = zero_forces(sys)
     accels_t = calc_accels.(forces_t, masses(sys))
     buffers = init_buffers!(sys, n_threads)
+    constrain_input_velocities!(sys; n_threads=n_threads, strictness=strictness)
     needs_vir_init = needs_virial_on_step(needs_vir, needs_vir_steps, init_step)
     if needs_vir_init
         forces!(forces_t, sys, neighbors, init_step, buffers, Val(true); n_threads=n_threads,
@@ -1520,6 +1539,7 @@ end
     forces_t = zero_forces(sys)
     accels_t = calc_accels.(forces_t, masses(sys))
     buffers = init_buffers!(sys, n_threads)
+    constrain_input_velocities!(sys; n_threads=n_threads, strictness=strictness)
     needs_vir_init = needs_virial_on_step(needs_vir, needs_vir_steps, init_step)
     if needs_vir_init
         forces!(forces_t, sys, neighbors, init_step, buffers, Val(true); n_threads=n_threads,
@@ -2420,6 +2440,7 @@ end
     forces_t = zero_forces(sys)
     accels_t = calc_accels.(forces_t, masses(sys))
     buffers = init_buffers!(sys, n_threads)
+    constrain_input_velocities!(sys; n_threads=n_threads, strictness=strictness)
 
     chain = NoseHooverChainState(sys, sim)
     kT_energy = TH(ustrip(sys.energy_units, sys.k * sim.temperature)) * sys.energy_units
@@ -2883,6 +2904,7 @@ mts_initialize_noise(sys, ::MTSLangevinIntegrator) = zero(sys.velocities)
     forces_t = zero_forces(sys)
     accels_t = calc_accels.(forces_t, masses(sys))
     buffers = init_buffers!(sys, n_threads)
+    constrain_input_velocities!(sys; n_threads=n_threads, strictness=strictness)
     needs_vir_init = needs_virial_on_step(needs_vir, needs_vir_steps, init_step)
     if needs_vir_init
         forces!(forces_t, sys, neighbors, init_step, buffers, Val(true); n_threads=n_threads,

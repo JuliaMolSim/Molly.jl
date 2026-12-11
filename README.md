@@ -52,7 +52,7 @@ Implemented features include:
 - Differentiable functions, including energies, forces, simulations and the λ gradients required for thermodynamic integration. Gradients pass through loggers, analysis functions, PME, implicit solvent, constraints and integrators.
 
 Features not implemented include:
-- System preparation such as adding hydrogens, solvent and ions. Other software like [Packmol](https://github.com/m3g/Packmol.jl) is able to do this.
+- System preparation such as adding hydrogens, solvent and ions. Other software like [Packmol.jl](https://github.com/m3g/Packmol.jl) is able to do this.
 - Some popular enhanced sampling methods.
 - Quantum mechanical methods such as density functional theory and multi-scale modelling.
 - Domain decomposition to allow scaling across many threads and GPUs.
