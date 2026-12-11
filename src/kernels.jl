@@ -480,11 +480,11 @@ end
         vir_slot = virial_slot(inter_i, size(vir, 3))
         for dim in 1:D
             fval = ustrip(f[dim])
-            Atomix.@atomic fs_mat[dim, i] += -fval
-            Atomix.@atomic fs_mat[dim, j] +=  fval
+            Atomix.@atomic :monotonic fs_mat[dim, i] += -fval
+            Atomix.@atomic :monotonic fs_mat[dim, j] +=  fval
             if needs_vir
                 @inbounds for alpha in 1:D
-                    Atomix.@atomic vir[alpha, dim, vir_slot] += ustrip(dr[alpha]) * fval
+                    Atomix.@atomic :monotonic vir[alpha, dim, vir_slot] += ustrip(dr[alpha]) * fval
                 end
             end
         end
@@ -509,7 +509,7 @@ end
             i0 = i - 1
             row = i0 % n_rows + 1
             col = (i0 ÷ n_rows) % n_cols + 1
-            Atomix.@atomic vir[row, col] += v
+            Atomix.@atomic :monotonic vir[row, col] += v
             slots[i] = zero(v)
         end
     end
@@ -530,253 +530,100 @@ function specific_forces_gpu!(fs_mat, vir, inter_lists::Tuple, coords, velocitie
     return fs_mat
 end
 
-function specific_forces_gpu!(fs_mat, vir, inter_list::InteractionList1Atoms,
+# The arrays of atom indices of an interaction list
+@inline inter_list_indices(il::InteractionList1Atoms) = (il.is,)
+@inline inter_list_indices(il::InteractionList2Atoms) = (il.is, il.js)
+@inline inter_list_indices(il::InteractionList3Atoms) = (il.is, il.js, il.ks)
+@inline inter_list_indices(il::InteractionList4Atoms) = (il.is, il.js, il.ks, il.ls)
+@inline inter_list_indices(il::InteractionList5Atoms) = (il.is, il.js, il.ks, il.ls, il.ms)
+
+function specific_forces_gpu!(fs_mat, vir, inter_list::SpecificInteractionList,
                               coords::AbstractArray{SVector{D, C}}, velocities, atoms, boundary,
                               ::Val{needs_vir}, step_n, force_units,
                               ::Val{T}) where {D, C, needs_vir, T}
     backend = get_backend(coords)
     n_threads_gpu = gpu_threads_specific(length(inter_list))
-    kernel! = ka_kernel(specific_force_1_atoms_kernel!, backend, n_threads_gpu,
+    kernel! = ka_kernel(specific_force_kernel!, backend, n_threads_gpu,
                         Val(default_threads_specific))
     launch_kernel!(kernel!, fs_mat, vir, coords, velocities, atoms, boundary, step_n,
-            inter_list.is,
-            inter_list.inters, inter_list.data, Val(needs_vir), Val(D), Val(force_units);
-            ndrange=length(inter_list))
+                   inter_list_indices(inter_list), inter_list.inters, inter_list.data,
+                   Val(needs_vir), Val(D), Val(force_units); ndrange=length(inter_list))
     return fs_mat
 end
 
-function specific_forces_gpu!(fs_mat, vir, inter_list::InteractionList2Atoms,
-                              coords::AbstractArray{SVector{D, C}}, velocities, atoms, boundary,
-                              ::Val{needs_vir}, step_n, force_units,
-                              ::Val{T}) where {D, C, T, needs_vir}
-    backend = get_backend(coords)
-    n_threads_gpu = gpu_threads_specific(length(inter_list))
-    kernel! = ka_kernel(specific_force_2_atoms_kernel!, backend, n_threads_gpu,
-                        Val(default_threads_specific))
-    launch_kernel!(kernel!, fs_mat, vir, coords, velocities, atoms, boundary, step_n,
-            inter_list.is,
-            inter_list.js, inter_list.inters, inter_list.data, Val(needs_vir), Val(D),
-            Val(force_units); ndrange=length(inter_list))
-    return fs_mat
+# The virial of a work-group, summed with `@groupreduce` by all its work-items, is added to
+#   its slot by the first work-item, see `virial_slot`
+@inline function add_group_virial!(vir, vir_group::StaticMatrix{D, D}, local_i,
+                                   group_i) where D
+    if local_i == 1
+        slot = virial_slot(group_i, size(vir, 3))
+        for dim in 1:D, alpha in 1:D
+            Atomix.@atomic :monotonic vir[alpha, dim, slot] += vir_group[alpha, dim]
+        end
+    end
+    return vir
 end
 
-function specific_forces_gpu!(fs_mat, vir, inter_list::InteractionList3Atoms,
-                              coords::AbstractArray{SVector{D, C}}, velocities, atoms, boundary,
-                              ::Val{needs_vir}, step_n, force_units,
-                              ::Val{T}) where {D, C, needs_vir, T}
-    backend = get_backend(coords)
-    n_threads_gpu = gpu_threads_specific(length(inter_list))
-    kernel! = ka_kernel(specific_force_3_atoms_kernel!, backend, n_threads_gpu,
-                        Val(default_threads_specific))
-    launch_kernel!(kernel!, fs_mat, vir, coords, velocities, atoms, boundary, step_n,
-            inter_list.is,
-            inter_list.js, inter_list.ks, inter_list.inters, inter_list.data, Val(needs_vir),
-            Val(D), Val(force_units); ndrange=length(inter_list))
-    return fs_mat
-end
-
-function specific_forces_gpu!(fs_mat, vir, inter_list::InteractionList4Atoms,
-                              coords::AbstractArray{SVector{D, C}}, velocities, atoms, boundary,
-                              ::Val{needs_vir}, step_n, force_units,
-                              ::Val{T}) where {D, C, needs_vir, T}
-    backend = get_backend(coords)
-    n_threads_gpu = gpu_threads_specific(length(inter_list))
-    kernel! = ka_kernel(specific_force_4_atoms_kernel!, backend, n_threads_gpu,
-                        Val(default_threads_specific))
-    launch_kernel!(kernel!, fs_mat, vir, coords, velocities, atoms, boundary, step_n,
-            inter_list.is,
-            inter_list.js, inter_list.ks, inter_list.ls, inter_list.inters, inter_list.data,
-            Val(needs_vir), Val(D), Val(force_units); ndrange=length(inter_list))
-    return fs_mat
-end
-
-function specific_forces_gpu!(fs_mat, vir, inter_list::InteractionList5Atoms,
-                              coords::AbstractArray{SVector{D, C}}, velocities, atoms, boundary,
-                              ::Val{needs_vir}, step_n, force_units,
-                              ::Val{T}) where {D, C, needs_vir, T}
-    backend = get_backend(coords)
-    n_threads_gpu = gpu_threads_specific(length(inter_list))
-    kernel! = ka_kernel(specific_force_5_atoms_kernel!, backend, n_threads_gpu,
-                        Val(default_threads_specific))
-    launch_kernel!(kernel!, fs_mat, vir, coords, velocities, atoms, boundary, step_n,
-            inter_list.is,
-            inter_list.js, inter_list.ks, inter_list.ls, inter_list.ms, inter_list.inters,
-            inter_list.data, Val(needs_vir), Val(D), Val(force_units); ndrange=length(inter_list))
-    return fs_mat
-end
-
-# Unclear virial contribution in periodic space as only one coordinate is available
-@kernel inbounds=true function specific_force_1_atoms_kernel!(fs_mat, vir, @Const(coords),
-                                        @Const(velocities), @Const(atoms), boundary, step_n,
-                                        @Const(is), @Const(inters), @Const(data), ::Val{needs_vir},
-                                        ::Val{D}, ::Val{F}) where {needs_vir, D, F}
-    inter_i = @index(Global, Linear)
-
-    if inter_i <= length(is)
-        i = is[inter_i]
-        fs = force_gpu(inters[inter_i], coords[i], boundary, atoms[i], F, velocities[i],
+#=
+The forces of interaction `inter_i` of a list of interactions of `K` atoms, with the
+arrays of atom indices `idx`, are added to `fs_mat`, and its contribution to the virial is
+returned, which is zero unless `needs_vir`. The second atom is the reference of the
+virial. One atom gives no contribution, as only one coordinate is available in periodic
+space.
+=#
+@inline function specific_force_item!(fs_mat, coords, velocities, atoms, boundary, step_n,
+                                      inter_i, idx::NTuple{K, Any}, inters, data,
+                                      ::Val{needs_vir}, ::Val{D}, ::Val{F},
+                                      ::Type{V}) where {K, needs_vir, D, F, V}
+    # The closures are not covered by an outer `@inbounds`
+    @inbounds begin
+        ids = map(is -> @inbounds(is[inter_i]), idx)
+        inter = inters[inter_i]
+        atoms_inter = map(i -> @inbounds(atoms[i]), ids)
+        fs = force_gpu(inter, map(i -> @inbounds(coords[i]), ids)..., boundary,
+                       atoms_inter..., F, map(i -> @inbounds(velocities[i]), ids)...,
                        step_n, data)
-        if unit(fs.f1[1]) != F
+        fs_atoms = ntuple(a -> getfield(fs, a), Val(K))
+        if any(f -> unit(f[1]) != F, fs_atoms)
             error("wrong force unit returned, was expecting $F")
         end
         for dim in 1:D
-            fval = ustrip(fs.f1[dim])
-            Atomix.@atomic fs_mat[dim, i] += fval
+            fvals = map(f -> @inbounds(ustrip(f[dim])), fs_atoms)
+            map(ids, fvals) do i, fval
+                @inbounds Atomix.@atomic :monotonic fs_mat[dim, i] += fval
+            end
+        end
+        if needs_vir && K > 1
+            j = ids[2]
+            # r_i - r_j for each atom i
+            rs = map(i -> @inbounds(vector(coords[j], coords[i], boundary)), ids)
+            λ = virial_lambda_factor(inter, atoms_inter)
+            vir_i = (λ .* ustrip.(rs[1])) * ustrip.(fs_atoms[1])'
+            for a in 3:K
+                vir_i += (λ .* ustrip.(rs[a])) * ustrip.(fs_atoms[a])'
+            end
+            return convert(SMatrix{D, D, V}, vir_i)
         end
     end
+    return zero(SMatrix{D, D, V})
 end
 
-@kernel inbounds=true function specific_force_2_atoms_kernel!(fs_mat, vir, @Const(coords),
+@kernel inbounds=true function specific_force_kernel!(fs_mat, vir, @Const(coords),
                                         @Const(velocities), @Const(atoms), boundary, step_n,
-                                        @Const(is), @Const(js), @Const(inters), @Const(data),
+                                        @Const(idx), @Const(inters), @Const(data),
                                         ::Val{needs_vir}, ::Val{D},
                                         ::Val{F}) where {needs_vir, D, F}
     inter_i = @index(Global, Linear)
-
-    if inter_i <= length(is)
-        i, j = is[inter_i], js[inter_i]
-        fs = force_gpu(inters[inter_i], coords[i], coords[j], boundary, atoms[i], atoms[j], F,
-                       velocities[i], velocities[j], step_n, data)
-        if unit(fs.f1[1]) != F || unit(fs.f2[1]) != F
-            error("wrong force unit returned, was expecting $F")
-        end
-        vir_slot = virial_slot(inter_i, size(vir, 3))
-        for dim in 1:D
-            f1val = ustrip(fs.f1[dim])
-            f2val = ustrip(fs.f2[dim])
-            Atomix.@atomic fs_mat[dim, i] += f1val
-            Atomix.@atomic fs_mat[dim, j] += f2val
-            if needs_vir
-                r_ji = vector(coords[j], coords[i], boundary) # Second atom is the reference
-                λ = virial_lambda_factor(inters[inter_i], (atoms[i], atoms[j]))
-                @inbounds for alpha in 1:D
-                    Atomix.@atomic vir[alpha, dim, vir_slot] += λ * ustrip(r_ji[alpha]) * f1val
-                end
-            end
-        end
+    vir_i = zero(SMatrix{D, D, eltype(vir)})
+    if inter_i <= length(first(idx))
+        vir_i = specific_force_item!(fs_mat, coords, velocities, atoms, boundary, step_n,
+                                     inter_i, idx, inters, data, Val(needs_vir), Val(D),
+                                     Val(F), eltype(vir))
     end
-end
-
-@kernel inbounds=true function specific_force_3_atoms_kernel!(fs_mat, vir, @Const(coords),
-                                        @Const(velocities), @Const(atoms), boundary, step_n,
-                                        @Const(is), @Const(js), @Const(ks), @Const(inters),
-                                        @Const(data), ::Val{needs_vir}, ::Val{D},
-                                        ::Val{F}) where {needs_vir, D, F}
-    inter_i = @index(Global, Linear)
-
-    if inter_i <= length(is)
-        i, j, k = is[inter_i], js[inter_i], ks[inter_i]
-        fs = force_gpu(inters[inter_i], coords[i], coords[j], coords[k], boundary, atoms[i],
-                       atoms[j], atoms[k], F, velocities[i], velocities[j], velocities[k],
-                       step_n, data)
-        if unit(fs.f1[1]) != F || unit(fs.f2[1]) != F || unit(fs.f3[1]) != F
-            error("wrong force unit returned, was expecting $F")
-        end
-        vir_slot = virial_slot(inter_i, size(vir, 3))
-        for dim in 1:D
-            f1val = ustrip(fs.f1[dim])
-            f2val = ustrip(fs.f2[dim])
-            f3val = ustrip(fs.f3[dim])
-            Atomix.@atomic fs_mat[dim, i] += f1val
-            Atomix.@atomic fs_mat[dim, j] += f2val
-            Atomix.@atomic fs_mat[dim, k] += f3val
-            if needs_vir
-                r_ji = vector(coords[j], coords[i], boundary) # r_i - r_j (second atom is the reference, MIC)
-                r_jk = vector(coords[j], coords[k], boundary) # r_k - r_j (second atom is the reference)
-                λ = virial_lambda_factor(inters[inter_i], (atoms[i], atoms[j], atoms[k]))
-                @inbounds for alpha in 1:D
-                    Atomix.@atomic vir[alpha, dim, vir_slot] += (λ * ustrip(r_ji[alpha]) * f1val +
-                                                       λ * ustrip(r_jk[alpha]) * f3val)
-                end
-            end
-        end
-    end
-end
-
-@kernel inbounds=true function specific_force_4_atoms_kernel!(fs_mat, vir, @Const(coords),
-                                        @Const(velocities), @Const(atoms), boundary, step_n,
-                                        @Const(is), @Const(js), @Const(ks), @Const(ls),
-                                        @Const(inters), @Const(data), ::Val{needs_vir}, ::Val{D},
-                                        ::Val{F}) where {needs_vir, D, F}
-    inter_i = @index(Global, Linear)
-
-    if inter_i <= length(is)
-        i, j, k, l = is[inter_i], js[inter_i], ks[inter_i], ls[inter_i]
-
-        fs = force_gpu(inters[inter_i], coords[i], coords[j], coords[k], coords[l], boundary,
-                       atoms[i], atoms[j], atoms[k], atoms[l], F, velocities[i], velocities[j],
-                       velocities[k], velocities[l], step_n, data)
-        if unit(fs.f1[1]) != F || unit(fs.f2[1]) != F || unit(fs.f3[1]) != F || unit(fs.f4[1]) != F
-            error("wrong force unit returned, was expecting $F")
-        end
-        vir_slot = virial_slot(inter_i, size(vir, 3))
-        for dim in 1:D
-            f1val = ustrip(fs.f1[dim])
-            f2val = ustrip(fs.f2[dim])
-            f3val = ustrip(fs.f3[dim])
-            f4val = ustrip(fs.f4[dim])
-            Atomix.@atomic fs_mat[dim, i] += f1val
-            Atomix.@atomic fs_mat[dim, j] += f2val
-            Atomix.@atomic fs_mat[dim, k] += f3val
-            Atomix.@atomic fs_mat[dim, l] += f4val
-            if needs_vir
-                r_ji = vector(coords[j], coords[i], boundary) # r_i - r_j
-                r_jk = vector(coords[j], coords[k], boundary) # r_k - r_j
-                r_jl = vector(coords[j], coords[l], boundary) # r_l - r_j
-                λ = virial_lambda_factor(inters[inter_i], (atoms[i], atoms[j], atoms[k], atoms[l]))
-                @inbounds for alpha in 1:D
-                    Atomix.@atomic vir[alpha, dim, vir_slot] += (λ * ustrip(r_ji[alpha]) * f1val +
-                                                       λ * ustrip(r_jk[alpha]) * f3val +
-                                                       λ * ustrip(r_jl[alpha]) * f4val)
-                end
-            end
-        end
-    end
-end
-
-@kernel inbounds=true function specific_force_5_atoms_kernel!(fs_mat, vir, @Const(coords),
-                                        @Const(velocities), @Const(atoms), boundary, step_n,
-                                        @Const(is), @Const(js), @Const(ks), @Const(ls), @Const(ms),
-                                        @Const(inters), @Const(data), ::Val{needs_vir}, ::Val{D},
-                                        ::Val{F}) where {needs_vir, D, F}
-    inter_i = @index(Global, Linear)
-
-    if inter_i <= length(is)
-        i, j, k, l, m = is[inter_i], js[inter_i], ks[inter_i], ls[inter_i], ms[inter_i]
-
-        fs = force_gpu(inters[inter_i], coords[i], coords[j], coords[k], coords[l], coords[m],
-                       boundary, atoms[i], atoms[j], atoms[k], atoms[l], atoms[m], F, velocities[i],
-                       velocities[j], velocities[k], velocities[l], velocities[m], step_n, data)
-        if unit(fs.f1[1]) != F || unit(fs.f2[1]) != F || unit(fs.f3[1]) != F ||
-                        unit(fs.f4[1]) != F || unit(fs.f5[1]) != F
-            error("wrong force unit returned, was expecting $F")
-        end
-        vir_slot = virial_slot(inter_i, size(vir, 3))
-        for dim in 1:D
-            f1val = ustrip(fs.f1[dim])
-            f2val = ustrip(fs.f2[dim])
-            f3val = ustrip(fs.f3[dim])
-            f4val = ustrip(fs.f4[dim])
-            f5val = ustrip(fs.f5[dim])
-            Atomix.@atomic fs_mat[dim, i] += f1val
-            Atomix.@atomic fs_mat[dim, j] += f2val
-            Atomix.@atomic fs_mat[dim, k] += f3val
-            Atomix.@atomic fs_mat[dim, l] += f4val
-            Atomix.@atomic fs_mat[dim, m] += f5val
-            if needs_vir
-                r_ji = vector(coords[j], coords[i], boundary) # r_i - r_j
-                r_jk = vector(coords[j], coords[k], boundary) # r_k - r_j
-                r_jl = vector(coords[j], coords[l], boundary) # r_l - r_j
-                r_jm = vector(coords[j], coords[m], boundary) # r_m - r_j
-                λ = virial_lambda_factor(inters[inter_i], (atoms[i], atoms[j], atoms[k], atoms[l], atoms[m]))
-                @inbounds for alpha in 1:D
-                    Atomix.@atomic vir[alpha, dim, vir_slot] += (λ * ustrip(r_ji[alpha]) * f1val +
-                                                       λ * ustrip(r_jk[alpha]) * f3val +
-                                                       λ * ustrip(r_jl[alpha]) * f4val +
-                                                       λ * ustrip(r_jm[alpha]) * f5val)
-                end
-            end
-        end
+    # Reached by all work-items of the work-group
+    if needs_vir && length(idx) > 1
+        vir_group = @groupreduce(+, vir_i, zero(SMatrix{D, D, eltype(vir)}))
+        add_group_virial!(vir, vir_group, @index(Local, Linear), @index(Group, Linear))
     end
 end
 
@@ -788,11 +635,8 @@ division, square roots and reciprocal square roots in Float32, which changes the
 about the rounding error of Float32.
 =#
 kernel_fastmath(kernel_fn, args) = false
-
-for n in 1:5
-    kernel_fn = Symbol("gpu_specific_force_", n, "_atoms_kernel!")
-    @eval kernel_fastmath(::typeof($kernel_fn), args::Tuple) = (eltype(first(args)) == Float32)
-end
+kernel_fastmath(::typeof(gpu_specific_force_kernel!), args::Tuple) =
+    (eltype(first(args)) == Float32)
 
 function pairwise_pe_loop_gpu!(pe_vec_nounits, buffers, sys::System{<:Any, <:AbstractGPUArray},
                                pairwise_inters, neighbors, step_n)
@@ -829,7 +673,7 @@ end
         if unit(pe) != E
             error("wrong energy unit returned, was expecting $E but got $(unit(pe))")
         end
-        Atomix.@atomic energy[energy_slot(inter_i, length(energy))] += ustrip(pe)
+        Atomix.@atomic :monotonic energy[energy_slot(inter_i, length(energy))] += ustrip(pe)
     end
 end
 
@@ -899,7 +743,7 @@ end
         if unit(pe) != E
             error("wrong energy unit returned, was expecting $E but got $(unit(pe))")
         end
-        Atomix.@atomic energy[energy_slot(inter_i, length(energy))] += ustrip(pe)
+        Atomix.@atomic :monotonic energy[energy_slot(inter_i, length(energy))] += ustrip(pe)
     end
 end
 
@@ -915,7 +759,7 @@ end
         if unit(pe) != E
             error("wrong energy unit returned, was expecting $E but got $(unit(pe))")
         end
-        Atomix.@atomic energy[energy_slot(inter_i, length(energy))] += ustrip(pe)
+        Atomix.@atomic :monotonic energy[energy_slot(inter_i, length(energy))] += ustrip(pe)
     end
 end
 
@@ -932,7 +776,7 @@ end
         if unit(pe) != E
             error("wrong energy unit returned, was expecting $E but got $(unit(pe))")
         end
-        Atomix.@atomic energy[energy_slot(inter_i, length(energy))] += ustrip(pe)
+        Atomix.@atomic :monotonic energy[energy_slot(inter_i, length(energy))] += ustrip(pe)
     end
 end
 
@@ -950,7 +794,7 @@ end
         if unit(pe) != E
             error("wrong energy unit returned, was expecting $E but got $(unit(pe))")
         end
-        Atomix.@atomic energy[energy_slot(inter_i, length(energy))] += ustrip(pe)
+        Atomix.@atomic :monotonic energy[energy_slot(inter_i, length(energy))] += ustrip(pe)
     end
 end
 
@@ -968,7 +812,7 @@ end
         if unit(pe) != E
             error("wrong energy unit returned, was expecting $E but got $(unit(pe))")
         end
-        Atomix.@atomic energy[energy_slot(inter_i, length(energy))] += ustrip(pe)
+        Atomix.@atomic :monotonic energy[energy_slot(inter_i, length(energy))] += ustrip(pe)
     end
 end
 
