@@ -1,5 +1,10 @@
 # Molly.jl release notes
 
+## v1.0.1 - Dec 2026
+
+### Bug fixes
+- The velocities are made consistent with constraints before a simulation is run, which gives more consistent logging but does not affect trajectories.
+
 ## v1.0.0 - Dec 2026
 
 This is the first release of Molly considered stable and production-ready. It contains a large number of changes including new free energy and enhanced sampling methods, ReaxFF and machine learning potentials, new constraint algorithms, and significant performance improvements on CPU and multiple GPU backends. Only the main changes are listed here, see the documentation for details.
