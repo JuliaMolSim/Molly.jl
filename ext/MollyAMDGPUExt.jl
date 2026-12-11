@@ -148,6 +148,7 @@ struct SideStream
     stream::HIP.HIPStream
     started::HIP.HIPEvent
     finished::HIP.HIPEvent
+    checkpoint::HIP.HIPEvent
 end
 
 function side_stream()
@@ -155,7 +156,7 @@ function side_stream()
     return get!(task_local_storage(), key) do
         stream = HIP.HIPStream(:high)
         SideStream(stream, HIP.HIPEvent(stream; do_record=false),
-                   HIP.HIPEvent(stream; do_record=false))
+                   HIP.HIPEvent(stream; do_record=false), HIP.HIPEvent(stream; do_record=false))
     end::SideStream
 end
 
@@ -193,6 +194,16 @@ end
 
 function Molly.side_work_finish!(w::SideWork)
     HIP.hipStreamWaitEvent(w.main, w.side.finished, 0)
+    return w
+end
+
+function Molly.side_work_checkpoint!(w::SideWork)
+    HIP.hipEventRecord(w.side.checkpoint, w.main)
+    return w
+end
+
+function Molly.side_work_wait_checkpoint!(w::SideWork)
+    HIP.hipStreamWaitEvent(w.side.stream, w.side.checkpoint, 0)
     return w
 end
 

@@ -1582,9 +1582,16 @@ function forces!(fs,
         end
     end
     if concurrent
+        # Those that read the atom order of the pairwise kernels wait for it after a rebuild
+        reads_order = any(((i, inter),) -> i <= n_alongside && reads_atom_order(inter),
+                          enumerate(values(general_inters)))
+        general_side! = function (side)
+            reads_order && side_work_wait_checkpoint!(side)
+            general_forces!(true)
+        end
         gpu_forces_concurrent!(fs, sys, neighbors, step_n, buffers, needs_vir_val,
                                pairwise_inters, specific_inter_lists,
-                               () -> general_forces!(true), Val(accumulate),
+                               general_side!, Val(accumulate),
                                accumulate && !has_early_interactions)
         # Once `fs` holds the forces of all the other interactions
         general_forces!(false)
@@ -1683,7 +1690,7 @@ end
 
 #=
 `gpu_forces!` with the specific interactions, and the general interactions whose forces
-`general_forces!()` adds to `fs`, calculated on the device at the same time as the
+`general_forces!(side)` adds to `fs`, calculated on the device at the same time as the
 pairwise interactions, see `run_side_work!`. The pairwise force kernel takes longer than
 the others, which do not have enough work to fill the device. The pairwise and specific
 forces are added to `fs` if `accumulate`, and `fs` is first set to zero if `zero_fs`.
@@ -1717,12 +1724,12 @@ function gpu_forces_concurrent!(fs,
     side = side_work_start(get_backend(sys.coords))
     # The unwrap plan may have been last used on the main stream, e.g. by the barostat
     shared = (sys.coords, sys.velocities, sys.atoms, buffers.fs_mat, buffers.virial_slots,
-              fs, unwrap_plan_arrays(sys.topology)...)
+              fs, buffers.reorder_seq, unwrap_plan_arrays(sys.topology)...)
     with_pairwise_partition(values(pairwise_inters)) do pis_nonl, pis_nl
         # The kernels using the neighbor list are launched first as they take the longest
         if length(pis_nl) > 0
             start_pairwise_forces_gpu!(buffers, sys, pis_nl, neighbors, Val(needs_vir),
-                                       step_n)
+                                       step_n, side)
         end
         # The specific forces are launched first, which was faster than after the general
         #   ones as they are independent kernels that finish early
@@ -1732,7 +1739,7 @@ function gpu_forces_concurrent!(fs,
                                  values(specific_inter_lists), sys.coords, sys.velocities,
                                  sys.atoms, sys.boundary, Val(needs_vir), step_n,
                                  sys.force_units, Val(T))
-            general_forces!()
+            general_forces!(side)
         end
         if length(pis_nonl) > 0
             nbs = NoNeighborList(length(sys))

@@ -40,7 +40,7 @@ function check_unique_env_bonds(sys, unique_inds, ligand, to_A, state, host_list
     bonds = Tuple{Int, Int}[]
     for il in host_lists(sys)
         if il isa InteractionList2Atoms && !(eltype(il.inters) <:
-                    Union{LennardJones14, LennardJones14λ, EwaldExclusion})
+                    Union{LennardJones14, LennardJones14λ} || is_kspace_exclusion(eltype(il.inters)))
             append!(bonds, ((Int(i), Int(j)) for (i, j) in zip(il.is, il.js)))
         end
     end
@@ -286,13 +286,26 @@ function lambda_general_inters(sys, atoms, boundary, scheduler, global_λ)
                                 grad_safe=inter.grad_safe, error_tol=inter.error_tol,
                                 order=inter.order, ϵr=inter.ϵr,
                                 coulomb_const=inter.coulomb_const, mesh_dims=inter.mesh_dims,
-                                fixed_charges=false, scheduler=scheduler, λ=FT(global_λ)))
+                                fixed_charges=!isnothing(inter.pc_sum), scheduler=scheduler,
+                                λ=FT(global_λ)))
         elseif inter isa PME
             push!(inters, PME(inter.dist_cutoff, to_device(atoms, AT), boundary;
                               grad_safe=inter.grad_safe, error_tol=inter.error_tol,
                               order=inter.order, ϵr=inter.ϵr,
                               coulomb_const=inter.coulomb_const, mesh_dims=inter.mesh_dims,
                               fixed_charges=false, scheduler=scheduler))
+        elseif inter isa ESP
+            # The same split, window and mesh as the ESP of the system
+            esp_kwargs = (ϵr=inter.ϵr, coulomb_const=inter.coulomb_const,
+                          params=mesh_params(inter, inter.dist_cutoff, boundary))
+            if two_grid
+                push!(inters, ESP_λ(inter.dist_cutoff, to_device(atoms, AT), boundary;
+                                    esp_kwargs..., fixed_charges=!isnothing(inter.pc_sum),
+                                    scheduler=scheduler, λ=FT(global_λ)))
+            else
+                push!(inters, ESP(inter.dist_cutoff, to_device(atoms, AT), boundary;
+                                  esp_kwargs..., fixed_charges=false, scheduler=scheduler))
+            end
         elseif inter isa Ewald
             push!(inters, Ewald(inter.dist_cutoff; error_tol=inter.error_tol, ϵr=inter.ϵr,
                                 coulomb_const=inter.coulomb_const, scheduler=scheduler))
@@ -318,7 +331,8 @@ end
 Set the global λ of an alchemical system, as set up by [`AbsoluteFESystem`](@ref) or
 [`RelativeFESystem`](@ref), in place without rebuilding it.
 
-Only the λ of the alchemical atoms, the mesh weight of [`Molly.PME_λ`](@ref) and the
+Only the λ of the alchemical atoms, the mesh weight of [`Molly.PME_λ`](@ref) and
+[`Molly.ESP_λ`](@ref) and the
 precomputed factors of [`Molly.LJDispersionCorrectionλ`](@ref) and
 [`Molly.DExpDispersionCorrectionλ`](@ref) depend on λ; the neighbor masks, the interaction
 lists, the topology, the constraints and the virtual sites do not, which is what makes this much
@@ -341,7 +355,7 @@ function set_lambda!(sys::System, λ)
                            Atom(a.index, a.atom_type, a.mass, a.charge, a.σ, a.ϵ, FT(λ),
                                 a.alch_role) for a in from_device(sys.atoms)], array_type(sys))
     sys.general_inters = map(sys.general_inters) do inter
-        if inter isa PME_λ
+        if inter isa MeshEwaldλ
             pme_lambda_reweight(inter, λ)
         elseif inter isa LJDispersionCorrectionλ
             LJDispersionCorrectionλ(sys.atoms, inter.cutoff, MinimumMixing(), inter.σ_mix,
@@ -468,16 +482,7 @@ function AbsoluteFESystem(sys::System, global_λ, mapping;
     general_inters = lambda_general_inters(sys, Atoms, Boundary, scheduler, global_λ)
     SpecificInteraction = Any[]
     for inter_list in sys.specific_inter_lists
-        if inter_list isa InteractionList2Atoms && inter_list.data isa EwaldExclusionData
-            d = inter_list.data
-            push!(SpecificInteraction, InteractionList2Atoms(
-                inter_list.is, inter_list.js, inter_list.inters, inter_list.types,
-                EwaldExclusionData(d.dist_cutoff; error_tol=d.error_tol, ϵr=d.ϵr,
-                                   coulomb_const=d.coulomb_const, scheduler=scheduler,
-                                   λ_mix=d.λ_mixing),
-            ))
-        elseif inter_list isa InteractionList2Atoms &&
-                    inter_list.data isa CoulombReactionFieldExclusionData
+        if inter_list isa InteractionList2Atoms && scales_charges(inter_list.data)
             push!(SpecificInteraction, InteractionList2Atoms(
                 inter_list.is, inter_list.js, inter_list.inters, inter_list.types,
                 replace_fields(inter_list.data, (scheduler=scheduler,)),
@@ -569,8 +574,8 @@ function RelativeFESystem(sysA::System, sysB::System, global_λ, mapping, core_m
     atomsA, coordsA = from_device(sysA.atoms), from_device(sysA.coords)
     atomsB, coordsB = from_device(sysB.atoms), from_device(sysB.coords)
     host_lists(sys) = [to_device(il, Array) for il in sys.specific_inter_lists
-                       if !(eltype(il.inters) <: Union{EwaldExclusion,
-                                                       CoulombReactionFieldExclusion})]
+                       if !(is_kspace_exclusion(eltype(il.inters)) ||
+                            eltype(il.inters) <: CoulombReactionFieldExclusion)]
 
     # Check/add mappings by including mapping between environment A and environment B
     mapping, core_mapAB = deepcopy(mapping), copy(core_mapAB)
@@ -1020,13 +1025,11 @@ function RelativeFESystem(sysA::System, sysB::System, global_λ, mapping, core_m
     for inter in sysA.general_inters
         if inter isa AbstractEwald
             excluded_pairs = find_excluded_pairs(eligible, special)
-            exclusion_data = EwaldExclusionData(FT(inter.dist_cutoff); error_tol=FT(inter.error_tol),
-                                    ϵr=FT(inter.ϵr), coulomb_const=inter.coulomb_const,
-                                    scheduler=scheduler)
+            exclusion_data = kspace_exclusion_data(inter, FT, scheduler)
             ewald_exclusions = InteractionList2Atoms(
                 to_device([ep[1] for ep in excluded_pairs], AT),
                 to_device([ep[2] for ep in excluded_pairs], AT),
-                to_device(fill(EwaldExclusion(), length(excluded_pairs)), AT),
+                to_device(fill(kspace_exclusion(inter), length(excluded_pairs)), AT),
                 fill("", length(excluded_pairs)),
                 exclusion_data,
             )

@@ -329,16 +329,21 @@ end
 end
 
 #=
-Work launched with `run_side_work!` can run on the device at the same time as the work
-launched after it, which the CUDA extension does with a second stream. `forces!` uses this
-to calculate the specific and general interactions during the pairwise force kernel, as
-they launch kernels too small to fill the device.
-`side_work_start(backend)` returns a handle, `run_side_work!(f, side, shared)` launches the
-work of `f()` to start once the work launched before `side_work_start` is done, and
-`side_work_finish!(side)` makes the work launched after it wait for the side work.
-`shared` are the arrays that both the side work and the work launched between
-`side_work_start` and `side_work_finish!` use, which they may only both write to with
-atomic operations. Without a method for the backend the side work is run in order.
+Side work: kernels that run on the device at the same time as the main work, which the CUDA
+extension does with a second stream. `forces!` calculates the specific and general
+interactions as side work during the pairwise force kernel, as they launch kernels too small
+to fill the device. The steps, in the order `forces!` calls them:
+1. `side = side_work_start(backend)` marks the work launched so far;
+2. `side_work_checkpoint!(side)` marks the main work launched since, such as the kernel that
+   writes a new atom order of the tiled pairwise kernels;
+3. `run_side_work!(f, side, shared)` launches the work of `f()`, which waits for the mark of
+   step 1 and runs alongside the main work. Inside `f`, `side_work_wait_checkpoint!(side)`
+   makes the side work launched after it wait for the checkpoint of step 2 as well, so only
+   the side work that needs it, such as a mesh that reads the atom order, waits;
+4. `side_work_finish!(side)` makes the work launched afterwards wait for the side work.
+`shared` are the arrays that the side work and the main work between steps 1 and 4 both
+use; both may only write to them with atomic operations. Without a method for the backend,
+the side work runs in order, as ordinary work.
 =#
 side_work_start(backend) = nothing
 
@@ -348,6 +353,14 @@ function run_side_work!(f, side, shared)
 end
 
 side_work_finish!(side) = side
+
+side_work_checkpoint!(side) = side
+
+side_work_wait_checkpoint!(side) = side
+
+# Whether a general interaction calculated as side work reads the atom order of the tiled
+#   pairwise kernels, which it then waits for, see `side_work_checkpoint!`
+reads_atom_order(inter) = false
 
 const default_threads_specific = 32
 const default_threads_copy = 256
@@ -441,7 +454,7 @@ check of its tile list as late as possible, so that the host launches the specif
 rather than waiting for the device to catch up.
 =#
 function start_pairwise_forces_gpu!(buffers, sys, pairwise_inters, neighbors, needs_vir,
-                                    step_n)
+                                    step_n, side=nothing)
     return pairwise_forces_loop_gpu!(buffers, sys, pairwise_inters, neighbors, needs_vir,
                                      step_n)
 end
