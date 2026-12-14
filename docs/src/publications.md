@@ -2,11 +2,9 @@
 
 ## Citation
 
-If you use Molly, please cite the following paper ([bib entry here](https://github.com/JuliaMolSim/Molly.jl/blob/master/CITATION.bib), [cff entry here](https://github.com/JuliaMolSim/Molly.jl/blob/master/CITATION.cff)):
+If you use Molly, please cite the following paper ([bib entry here](https://github.com/JuliaMolSim/Molly.jl/blob/master/CITATION.bib)):
 
-- Greener JG. Differentiable simulation to develop molecular dynamics force fields for disordered proteins, [Chemical Science](https://doi.org/10.1039/D3SC05230C) 15, 4897-4909 (2024)
-
-A paper involving more contributors with further details on the software will be written at some point.
+- Greener JG, Blanco-González A, Meitz EJ, Geng RY, Rovers E, Gambini G, Schulze TK, Gummow MJ, Guo M, Rao JS, Venkatesh P, D N SS, Micluța-Câmpeanu S, Järvinen T, Blassel N, Zimmerberg N, Sulzer I, Witzky Y, Crucitti D, La Torre DU, Martínez L, Schloss J, Besard T, Moses WS, Churavy V, [arXiv](http://arxiv.org/abs/2612.18790) (2026)
 
 ## Relevant papers
 
@@ -15,6 +13,7 @@ Other papers that use, contribute to or are compatible with Molly up to ~2026 ar
 - Martínez L. CellListMap.jl: Efficient and customizable cell list implementation for calculation of pairwise particle properties within a cutoff, [Comput Phys Commun](https://doi.org/10.1016/j.cpc.2022.108452) 279, 108452 (2022)
 - Witt WC et al. ACEpotentials.jl: A Julia implementation of the atomic cluster expansion, [J Chem Phys](https://doi.org/10.1063/5.0158783) 159, 164101 (2023)
 - Blassel N and Stoltz G. Fixing the Flux: A Dual Approach to Computing Transport Coefficients, [Journal of Statistical Physics](https://doi.org/10.1007/s10955-024-03230-x) 191, 17 (2024)
+- Greener JG. Differentiable simulation to develop molecular dynamics force fields for disordered proteins, [Chemical Science](https://doi.org/10.1039/D3SC05230C) 15, 4897-4909 (2024) - this was previously the recommended citation for Molly
 - Spacek R, Monmarché P and Stoltz G. Transient Subtraction: A Control Variate Method for Computing Transport Coefficients, [Journal of Statistical Physics](https://doi.org/10.1007/s10955-025-03424-x) 192, 53 (2025)
 - Wu X, Shang X. Stochastic Norton dynamics: An alternative approach for the computation of transport coefficients in dissipative particle dynamics, [Journal of Computational Physics](https://doi.org/10.1016/j.jcp.2025.114316) 541, 114316 (2025)
 - Yamada T, Morinishi Y. Application of Nosé–Hoover dynamics for coarse-graining molecular systems: An evaluation of reproducibility in Lennard-Jones systems, [J Chem Phys](https://doi.org/10.1063/5.0254868) 162, 134107 (2025) 

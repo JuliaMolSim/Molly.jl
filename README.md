@@ -157,8 +157,6 @@ Molly.jl follows the Contributor Covenant [code of conduct](https://github.com/J
 
 ## Citation
 
-If you use Molly, please cite the following paper ([bib entry here](https://github.com/JuliaMolSim/Molly.jl/blob/master/CITATION.bib), [cff entry here](https://github.com/JuliaMolSim/Molly.jl/blob/master/CITATION.cff)):
+If you use Molly, please cite the following paper ([bib entry here](https://github.com/JuliaMolSim/Molly.jl/blob/master/CITATION.bib)):
 
-- Greener JG. Differentiable simulation to develop molecular dynamics force fields for disordered proteins, [Chemical Science](https://doi.org/10.1039/D3SC05230C) 15, 4897-4909 (2024)
-
-A paper involving more contributors with further details on the software will be written at some point.
+- Greener JG, Blanco-González A, Meitz EJ, Geng RY, Rovers E, Gambini G, Schulze TK, Gummow MJ, Guo M, Rao JS, Venkatesh P, D N SS, Micluța-Câmpeanu S, Järvinen T, Blassel N, Zimmerberg N, Sulzer I, Witzky Y, Crucitti D, La Torre DU, Martínez L, Schloss J, Besard T, Moses WS, Churavy V, [arXiv](http://arxiv.org/abs/2612.18790) (2026)
