@@ -126,41 +126,42 @@ function tile_lj_shortcut(::LJZeroShortcut,
     return (nothing, tile_ϵ_mixing(σ_mixing))
 end
 
-# The reordered atoms store √ϵ and σ/2 (√σ for geometric mixing), which saves the square root
-#   of the mixing for every pair. With `zero_σ`, atoms with σ = 0 get a zero ϵ.
-struct TileLJAtoms{S, zero_σ} end
-
-const TileLJσMixing = Union{LorentzMixing, GeometricMixing}
-
-tile_lj_atoms(shortcut, σ_mixing, ϵ_mixing) = OwnAtomValues()
-tile_lj_atoms(::LJZeroShortcut, ::S, ::GeometricMixing) where {S <: TileLJσMixing} =
-                                                                    TileLJAtoms{S, true}()
-tile_lj_atoms(::Nothing, ::S, ::GeometricMixing) where {S <: TileLJσMixing} =
-                                                                    TileLJAtoms{S, false}()
-
-tile_atom_values_apply(::TileLJAtoms, ::Type{<:Atom{<:Any, <:Any, <:Any, S, E}}) where {
-                                S <: Number, E <: Number} = true
-
-tile_σ(::Type{LorentzMixing}, σ) = σ / 2
-tile_σ(::Type{GeometricMixing}, σ) = sqrt(abs(σ))
-
-function tile_atom(::TileLJAtoms{S, zero_σ}, atom) where {S, zero_σ}
-    sqrt_ϵ = sqrt(abs(atom.ϵ))
-    ϵ = ifelse(zero_σ && iszero_value(atom.σ), zero(sqrt_ϵ), sqrt_ϵ)
-    return Atom(atom.index, atom.atom_type, atom.mass, atom.charge, tile_σ(S, atom.σ), ϵ,
-                atom.λ, atom.alch_role)
+# An `Atom` as stored for the tiled kernels, with √ϵ and the part of σ that one atom adds to
+#   the mixing `S`: σ/2 for Lorentz and √σ for geometric mixing. This saves the square root of
+#   the mixing for every pair. Atoms with σ = 0 get a zero ϵ, see `ZeroσGeometricMixing`.
+struct TileLJAtom{S, T, M, C, P, E, L}
+    index::Int32
+    atom_type::T
+    mass::M
+    charge::C
+    σ_part::P
+    sqrt_ϵ::E
+    λ::L
+    alch_role::Int32
 end
 
-# The mixing rules for `TileLJAtoms`
-struct TileSumMixing end
-struct TileProductMixing end
+tile_σ_part(::Type{LorentzMixing}, σ) = σ / 2
+tile_σ_part(::Type{GeometricMixing}, σ) = sqrt(abs(σ))
 
-σ_mixing(::TileSumMixing, atom_i, atom_j, args...) = atom_i.σ + atom_j.σ
-σ_mixing(::TileProductMixing, atom_i, atom_j, args...) = atom_i.σ * atom_j.σ
-ϵ_mixing(::TileProductMixing, atom_i, atom_j, args...) = atom_i.ϵ * atom_j.ϵ
+# `atom` as an atom of the given type, see `tile_atom_type`
+tile_atom(::Type, atom) = atom
+function tile_atom(::Type{<:TileLJAtom{S}}, atom::Atom{T, M, C, <:Any, <:Any, L}) where {
+                                                                        S, T, M, C, L}
+    σ_part, sqrt_ϵ = tile_σ_part(S, atom.σ), sqrt(abs(ϵ_or_zero(atom)))
+    return TileLJAtom{S, T, M, C, typeof(σ_part), typeof(sqrt_ϵ), L}(atom.index,
+                        atom.atom_type, atom.mass, atom.charge, σ_part, sqrt_ϵ, atom.λ,
+                        atom.alch_role)
+end
 
-tile_σ_mixing(::LorentzMixing) = TileSumMixing()
-tile_σ_mixing(::GeometricMixing) = TileProductMixing()
+σ_mixing(::LorentzMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.σ_part + b.σ_part
+σ_mixing(::GeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.σ_part * b.σ_part
+ϵ_mixing(::GeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.sqrt_ϵ * b.sqrt_ϵ
+ϵ_mixing(::ZeroσGeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.sqrt_ϵ * b.sqrt_ϵ
+
+# The fields to pass between work-items for interactions that read the given fields of `Atom`
+@generated function resolve_atom_fields(::Val{syms}, ::Type{<:TileLJAtom}) where syms
+    return map(s -> (s === :σ ? :σ_part : s === :ϵ ? :sqrt_ϵ : s), syms)
+end
 
 function pairwise_force(::LennardJones, r, (σ2, ϵ))
     inv_r = inv(r)

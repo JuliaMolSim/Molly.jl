@@ -1531,12 +1531,13 @@ function launch_energy_kernel!(pe_vec_nounits, buffers, sys, pairwise_inters, r_
 end
 
 #=
-The pairwise interactions as the tiled kernels evaluate them.
+The pairwise interactions as the tiled kernels evaluate them, which give the same results with
+less work per pair: cutoffs store their square (`TileCutoff`), Lennard-Jones shortcuts are
+dropped, and Lennard-Jones atoms are stored partly mixed (`TileLJAtom`).
 The work-items of a segment wait for each other, so a shortcut that only skips the work of
 some pairs saves no time in a tile, and its test and branch cost instructions. An
 interaction can drop such a shortcut here, see `tile_lj_shortcut`.
 =#
-tile_interactions(inters) = map(tile_interaction, inters)
 tile_interaction(inter) = inter
 
 # These store the squared cutoff for the r^2 check, see `TileCutoff`
@@ -1544,7 +1545,7 @@ const CutoffInteraction = Union{Buckingham, DoubleExponential, DoubleExponential
             LennardJonesScaled, LennardJonesSoftCoreBeutler, LennardJonesSoftCoreGapsys,
             AshbaughHatch, Coulomb, CoulombScaled, CoulombSoftCoreBeutler,
             CoulombSoftCoreGapsys, Yukawa, Gravity}
-# These also drop `LJZeroShortcut` and can use `TileLJAtoms`
+# These also drop `LJZeroShortcut` and can use `TileLJAtom`s
 const LJInteraction = Union{LennardJones, SoftSphere, Mie}
 const EwaldInteraction = Union{CoulombEwald, CoulombEwaldScaled, CoulombSoftCoreBeutlerEwald,
                                CoulombSoftCoreGapsysEwald}
@@ -1560,12 +1561,6 @@ function tile_interaction(inter::LJInteraction)
     shortcut, ϵ_mixing = tile_lj_shortcut(inter.shortcut, inter.σ_mixing, inter.ϵ_mixing)
     return replace_fields(inter, (cutoff=tile_cutoff(inter.cutoff), shortcut=shortcut,
                                   ϵ_mixing=ϵ_mixing))
-end
-
-function tile_interaction(inter::LJInteraction, ::TileLJAtoms)
-    return replace_fields(inter, (cutoff=tile_cutoff(inter.cutoff), shortcut=nothing,
-                                  σ_mixing=tile_σ_mixing(inter.σ_mixing),
-                                  ϵ_mixing=TileProductMixing()))
 end
 
 function tile_interaction(inter::AbstractReactionField)
@@ -1584,60 +1579,44 @@ function replace_fields(inter::T, new_fields::NamedTuple, args...) where T
     return Base.typename(T).wrapper(merge(fields, new_fields)..., args...)
 end
 
-# The interactions for reordered atoms that store `atom_values`, see `tile_atom_values`.
-#   Other interactions than those of the system can be given, which have to fit the atoms.
-tile_interactions(inters, ::Nothing) = tile_interactions(inters)
-function tile_interactions(inters, atom_values)
-    if !(merged_atom_values(inters) isa Union{NoAtomValues, typeof(atom_values)})
+# The type of the reordered atoms: `TileLJAtom` if all interactions can read it, and one does
+tile_atom_type(inters, A) = A
+function tile_atom_type(inters, A::Type{<:Atom{<:Any, <:Any, <:Any, <:Number, <:Number}})
+    any(reads_σϵ, inters) || return A
+    for S in (LorentzMixing, GeometricMixing)
+        all(inter -> reads_tile_atoms(inter, S), inters) && return TileLJAtom{S}
+    end
+    return A
+end
+
+function reads_σϵ(inter)
+    fields = required_atom_fields(inter)
+    return isnothing(fields) || :σ in fields || :ϵ in fields
+end
+
+# Whether an interaction gives the same result with `TileLJAtom`s for the σ mixing `S`
+reads_tile_atoms(inter, S) = !reads_σϵ(inter)
+function reads_tile_atoms(inter::LJInteraction, S)
+    return inter.shortcut isa LJZeroShortcut && inter.σ_mixing isa S &&
+           inter.ϵ_mixing isa GeometricMixing
+end
+
+# The array for the reordered atoms
+tile_atoms(sys) = tile_atoms(tile_atom_type(values(sys.pairwise_inters), eltype(sys.atoms)),
+                             sys.atoms)
+tile_atoms(::Type{A}, atoms) where A = map(atom -> tile_atom(A, atom), atoms)
+
+# The interactions for reordered atoms of the given type. Other interactions than those of the
+#   system can be given, which have to fit the atoms.
+tile_interactions(inters, A) = map(tile_interaction, inters)
+function tile_interactions(inters, ::Type{<:TileLJAtom{S}}) where S
+    if !all(inter -> reads_tile_atoms(inter, S), inters)
         throw(ArgumentError("the pairwise interactions given do not read σ and ϵ in the same " *
                             "way as those of the system, use " *
                             "System(sys; pairwise_inters=...) to change the interactions"))
     end
-    return map(inter -> tile_interaction(inter, atom_values), inters)
+    return map(tile_interaction, inters)
 end
-# The fallback for interactions that read neither σ nor ϵ
-tile_interaction(inter, atom_values) = tile_interaction(inter)
-
-# What the reordered atoms store instead of σ and ϵ, see `TileLJAtoms`, or `nothing` to keep
-#   them. All interactions have to agree on it or read neither, see `required_atom_fields`.
-tile_atom_values(sys::System) = tile_atom_values(values(sys.pairwise_inters), eltype(sys.atoms))
-
-function tile_atom_values(inters::Tuple, atom_type)
-    atom_values = merged_atom_values(inters)
-    return tile_atom_values_apply(atom_values, atom_type) ? atom_values : nothing
-end
-
-function merged_atom_values(inters::Tuple)
-    return foldl(merge_atom_values, map(tile_atom_values, inters); init=NoAtomValues())
-end
-
-struct NoAtomValues end  # Reads neither σ nor ϵ
-struct OwnAtomValues end # Needs the original values
-
-function tile_atom_values(inter)
-    fields = required_atom_fields(inter)
-    reads_σϵ = isnothing(fields) || :σ in fields || :ϵ in fields
-    return reads_σϵ ? OwnAtomValues() : NoAtomValues()
-end
-
-function tile_atom_values(inter::LJInteraction)
-    return tile_lj_atoms(inter.shortcut, inter.σ_mixing, inter.ϵ_mixing)
-end
-
-merge_atom_values(a, b) = OwnAtomValues()
-merge_atom_values(a::V, ::V) where V = a
-merge_atom_values(::NoAtomValues, b) = b
-merge_atom_values(a, ::NoAtomValues) = a
-merge_atom_values(::NoAtomValues, ::NoAtomValues) = NoAtomValues()
-
-tile_atom_values_apply(values, atom_type) = false
-
-tile_atom(::Nothing, atom) = atom
-
-# The array for the reordered atoms, whose type depends on the stored values
-tile_atoms(sys) = tile_atoms(tile_atom_values(sys), sys.atoms)
-tile_atoms(::Nothing, atoms) = copy(atoms)
-tile_atoms(atom_values, atoms) = map(atom -> tile_atom(atom_values, atom), atoms)
 
 #=
 Launch `force_kernel!` with `block_y` tiles per work-group, or fewer if the backend or the
@@ -1671,7 +1650,7 @@ function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:
     args = (buffers.fs_mat_reordered, buffers.virial_slots, buffers.coords_reordered,
             buffers.velocities_reordered, buffers.atoms_reordered, Val(N), Val(r_cut2),
             Val(interactions_cut_off(pairwise_inters, r_cut2)), Val(sys.force_units),
-            tile_interactions(pairwise_inters, tile_atom_values(sys)), tile_boundary(sys),
+            tile_interactions(pairwise_inters, eltype(buffers.atoms_reordered)), tile_boundary(sys),
             step_n, tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T),
             Val(TH), Val(D), Val(block_y), Val(W), Val(paired), Val(uses_vel),
             buffers.interacting_tiles_i,
@@ -1716,7 +1695,7 @@ function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
     N = length(sys.coords)
     args = (pe_vec_nounits, buffers.coords_reordered, buffers.velocities_reordered,
             buffers.atoms_reordered, Val(N), Val(r_cut2), Val(sys.energy_units),
-            tile_interactions(pairwise_inters, tile_atom_values(sys)), tile_boundary(sys),
+            tile_interactions(pairwise_inters, eltype(buffers.atoms_reordered)), tile_boundary(sys),
             step_n, tile_exceptions(buffers, sys.neighbor_finder), Val(T), Val(TH), Val(D),
             Val(block_y), Val(W), Val(paired), Val(uses_vel), buffers.interacting_tiles_i,
             buffers.interacting_tiles_j, buffers.interacting_tiles_type,
@@ -2052,7 +2031,7 @@ function reorder_system_gpu!(buffers, sys, ::Val{reorder_atoms}) where reorder_a
     launch_kernel!(reorder_system_kernel!(backend, 256),
         buffers.coords_reordered, buffers.velocities_reordered, buffers.atoms_reordered,
         sys.coords, sys.velocities, sys.atoms, buffers.reorder_seq, tile_boundary(sys),
-        tile_atom_values(sys), Val(reorder_atoms); ndrange=N)
+        Val(reorder_atoms); ndrange=N)
     return nothing
 end
 
@@ -2284,14 +2263,14 @@ end
 
 @kernel inbounds=true function reorder_system_kernel!(coords_reordered, velocities_reordered,
                         atoms_reordered, @Const(coords), @Const(velocities), @Const(atoms),
-                        @Const(seq), boundary, atom_values,
+                        @Const(seq), boundary,
                         ::Val{reorder_atoms}) where reorder_atoms
     i = @index(Global, Linear)
     original_i = seq[i]
     coords_reordered[i] = reordered_coord(coords[original_i], boundary)
     velocities_reordered[i] = velocities[original_i]
     if reorder_atoms
-        atoms_reordered[i] = tile_atom(atom_values, atoms[original_i])
+        atoms_reordered[i] = tile_atom(eltype(atoms_reordered), atoms[original_i])
     end
 end
 

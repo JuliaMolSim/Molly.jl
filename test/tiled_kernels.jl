@@ -390,7 +390,7 @@ Molly.applies_cutoff(::ClaimsCutoffInter) = true
                                                      array_type=AT),
                    force_units=NoUnits, energy_units=NoUnits)
         end
-        @test Molly.tile_atom_values(sys_named) === Molly.tile_atom_values(sys_tuple)
+        @test eltype(Molly.tile_atoms(sys_named)) <: Molly.TileLJAtom
         AT <: AbstractGPUArray || continue
         @test from_device(forces(sys_named)) ≈ from_device(forces(sys_tuple))
         @test potential_energy(sys_named) ≈ potential_energy(sys_tuple)
