@@ -51,6 +51,24 @@
     @test Molly.ϵ_mixing(geometric_mixing_static, a1, a3) ≈ 0.28284271247461906u"kJ * mol^-1"
     @test Molly.ϵ_mixing(geometric_mixing_static, a3, a3) ≈ 0.6u"kJ * mol^-1"
 
+    # The tiled kernels drop LJZeroShortcut, which gives the same forces and energies
+    for σ_mixing in (Molly.LorentzMixing(), Molly.GeometricMixing())
+        lj = LennardJones(σ_mixing=σ_mixing)
+        lj_tile = Molly.tile_interaction(lj)
+        @test isnothing(lj_tile.shortcut)
+        for (σ, ϵ) in ((0.0u"nm", 0.2u"kJ * mol^-1"), (0.3u"nm", 0.0u"kJ * mol^-1"),
+                       (0.0u"nm", 0.0u"kJ * mol^-1"), (0.3u"nm", 0.2u"kJ * mol^-1"))
+            a0 = Atom(atom_type=1, charge=1.0, σ=σ, ϵ=ϵ, λ=1.0)
+            for (atom_i, atom_j) in ((a0, a2), (a2, a0))
+                @test force(lj_tile, dr12, atom_i, atom_j) == force(lj, dr12, atom_i, atom_j)
+                @test potential_energy(lj_tile, dr12, atom_i, atom_j) ==
+                      potential_energy(lj, dr12, atom_i, atom_j)
+            end
+        end
+    end
+    lj_lorentz_ϵ = LennardJones(ϵ_mixing=Molly.LorentzMixing())
+    @test Molly.tile_interaction(lj_lorentz_ϵ) === lj_lorentz_ϵ
+
     @test  use_neighbors(LennardJones())
     @test !use_neighbors(LennardJones(use_neighbors=false))
     @test  use_neighbors(DoubleExponential(; dexp_kwargs...))

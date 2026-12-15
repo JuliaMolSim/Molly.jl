@@ -1523,6 +1523,15 @@ function launch_energy_kernel!(pe_vec_nounits, buffers, sys, pairwise_inters, r_
 end
 
 #=
+The pairwise interactions as the tiled kernels evaluate them.
+The work-items of a segment wait for each other, so a shortcut that only skips the work of
+some pairs saves no time in a tile, and its test and branch cost instructions. An
+interaction can drop such a shortcut here, see `LennardJones`.
+=#
+tile_interactions(inters) = map(tile_interaction, inters)
+tile_interaction(inter) = inter
+
+#=
 Launch `force_kernel!` with `block_y` tiles per work-group, or fewer if the backend or the
 compiled kernel does not allow that many, see `tiles_per_group` and `clamp_block_y`.
 `inner` is `nothing` or the inner masks of the dynamic pruning, see `inner_kernel_args`.
@@ -1553,7 +1562,8 @@ function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:
     N = length(sys.coords)
     args = (buffers.fs_mat_reordered, buffers.virial_slots, buffers.coords_reordered,
             buffers.velocities_reordered, buffers.atoms_reordered, Val(N), Val(r_cut2),
-            Val(sys.force_units), pairwise_inters, tile_boundary(sys), step_n,
+            Val(sys.force_units), tile_interactions(pairwise_inters), tile_boundary(sys),
+            step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T), Val(TH),
             Val(D), Val(block_y), Val(W), Val(paired), Val(uses_vel),
             buffers.interacting_tiles_i,
@@ -1598,7 +1608,7 @@ function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
     N = length(sys.coords)
     args = (pe_vec_nounits, buffers.coords_reordered, buffers.velocities_reordered,
             buffers.atoms_reordered, Val(N), Val(r_cut2), Val(sys.energy_units),
-            pairwise_inters, tile_boundary(sys), step_n,
+            tile_interactions(pairwise_inters), tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(T), Val(TH), Val(D),
             Val(block_y), Val(W), Val(paired), Val(uses_vel), buffers.interacting_tiles_i,
             buffers.interacting_tiles_j, buffers.interacting_tiles_type,

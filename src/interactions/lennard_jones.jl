@@ -102,6 +102,25 @@ parameter_fields(::Type{<:LennardJones}) = ((:weight_special, "weight_14"),)
     end
 end
 
+# The tiled kernels drop `LJZeroShortcut`, as its branch saves no time there. A zero ϵ gives
+#   zero force anyway, and this mixing makes ϵ zero for atoms with σ = 0.
+struct ZeroσGeometricMixing end
+
+function ϵ_mixing(::ZeroσGeometricMixing, atom_i, atom_j, args...)
+    return xy_mixing(GeometricMixing(), ϵ_or_zero(atom_i), ϵ_or_zero(atom_j), args...)
+end
+
+# zero epsilon for sigma=0 in all unsafe mixings (LorentzMixing, custom)
+ϵ_or_zero(atom) = ifelse(iszero_value(atom.σ), zero(atom.ϵ), atom.ϵ)
+tile_ϵ_mixing(::GeometricMixing) = GeometricMixing()
+tile_ϵ_mixing(σ_mixing) = ZeroσGeometricMixing()
+
+function tile_interaction(inter::LennardJones{<:Any, LJZeroShortcut, <:Any,
+                                              GeometricMixing})
+    return LennardJones(inter.cutoff, inter.use_neighbors, nothing, inter.σ_mixing,
+                        tile_ϵ_mixing(inter.σ_mixing), inter.weight_special)
+end
+
 function pairwise_force(::LennardJones, r, (σ2, ϵ))
     inv_r = inv(r)
     six_term = (σ2 * inv_r^2) ^ 3
