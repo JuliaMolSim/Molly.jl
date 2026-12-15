@@ -71,6 +71,7 @@ end
 
 # `x` within the cutoff, zero beyond. Compares `r2` if given, as the neighbor finders do.
 #   `ifelse` saves an instruction on the GPU over multiplying by the `Bool`.
+#   The tiled kernels rely on the `r2` test, see `interactions_cut_off`.
 @inline within_cutoff(x, r, dist_cutoff) = ifelse(r <= dist_cutoff, x, zero(x))
 @inline within_cutoff(x, r, ::Nothing, dist_cutoff) = within_cutoff(x, r, dist_cutoff)
 @inline within_cutoff(x, r, r2, dist_cutoff) = ifelse(r2 <= dist_cutoff^2, x, zero(x))

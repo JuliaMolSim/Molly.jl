@@ -491,6 +491,13 @@ function kernel_pair_cutoff_2(sys, pairwise_inters)
     return min(inter_cutoff_2, nf_cutoff_2)
 end
 
+# Whether every interaction is zero beyond `r_cut2` by itself, see `pairwise_zero_beyond`, so
+#   that `force_kernel!` does not have to apply the cutoff in tiles without exceptions
+function interactions_cut_off(pairwise_inters, r_cut2)
+    inter_cutoff_2 = max_zero_beyond(pairwise_inters)
+    return !isnothing(inter_cutoff_2) && inter_cutoff_2 <= r_cut2
+end
+
 ## Scratch memory
 
 #=
@@ -1562,8 +1569,8 @@ function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:
     N = length(sys.coords)
     args = (buffers.fs_mat_reordered, buffers.virial_slots, buffers.coords_reordered,
             buffers.velocities_reordered, buffers.atoms_reordered, Val(N), Val(r_cut2),
-            Val(sys.force_units), tile_interactions(pairwise_inters), tile_boundary(sys),
-            step_n,
+            Val(interactions_cut_off(pairwise_inters, r_cut2)), Val(sys.force_units),
+            tile_interactions(pairwise_inters), tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T), Val(TH),
             Val(D), Val(block_y), Val(W), Val(paired), Val(uses_vel),
             buffers.interacting_tiles_i,
@@ -2756,11 +2763,12 @@ the inner mask bits of its iterations.
                         fj, sh_stage, sh_vel, diag_mask, eligible_bitmask, special_bitmask,
                         ::Val{has_exceptions}, lane, segment, coords_i, coords_i_image,
                         atoms_i, vel_i, ::Type{A}, shuf_syms, ::Val{uses_vel}, inters_tuple,
-                        boundary, step_n, ::Val{r_cut2}, r_inner2, ::Val{force_units},
-                        ::Val{needs_vir}, ::Val{D}, ::Type{T},
+                        boundary, step_n, ::Val{r_cut2}, ::Val{inters_cut_off}, r_inner2,
+                        ::Val{force_units}, ::Val{needs_vir}, ::Val{D}, ::Type{T},
                         ::Val{W}, half,
                         ::Val{paired}) where {refresh_inner, has_exceptions, single_image, A,
-                                         uses_vel, r_cut2, force_units, needs_vir, D, T, W,paired}
+                                         uses_vel, r_cut2, inters_cut_off, force_units,
+                                         needs_vir, D, T, W, paired}
     a = Int32(1)
     w = Int32(TILE_WIDTH)
     inner_mask = UInt32(0)
@@ -2802,12 +2810,15 @@ the inner mask bits of its iterations.
         end
 
         if tile_evaluates_pairs(condition, Val(W), Val(paired))
-            f = condition ? sum_pairwise_forces_gpu(
-                inters_tuple, dr, atoms_i, atoms_j, Val(force_units),
-                special, coords_i, coords_j, boundary, vel_i, vel_j, step_n
-            ) : zero_pairwise_force(dr, force_units)
-
+            # Skipping single pairs saves no time. The `ifelse` zeroes pairs past the cutoff
+            #   or excluded (can be NaN), and is left out if possible to save instructions.
+            f = sum_pairwise_forces_gpu(inters_tuple, dr, atoms_i, atoms_j,
+                                        Val(force_units), special, coords_i, coords_j,
+                                        boundary, vel_i, vel_j, step_n)
             fi = stripped_force(f, Val(D), T)
+            if has_exceptions || paired || !inters_cut_off
+                fi = ifelse(condition, fi, zero(fi))
+            end
             force_i += fi
             # The lane `m` lanes before this one evaluated the pair with the j atom of this
             #   lane
@@ -3025,6 +3036,7 @@ function force_kernel!(
     atoms_var::AbstractArray{A},
     ::Val{N},
     ::Val{r_cut2},
+    ::Val{inters_cut_off},
     ::Val{force_units},
     inters_tuple,
     boundary,
@@ -3040,8 +3052,9 @@ function force_kernel!(
     ::Val{uses_vel},
     interacting_tiles_i, interacting_tiles_j, interacting_tiles_type,
     interacting_tiles_diag, num_pairs,
-    interacting_tiles_overflow, inner) where {N, r_cut2, A, force_units, needs_vir, T, TH, D,
-                                              block_y, W, paired, uses_vel}
+    interacting_tiles_overflow, inner) where {N, r_cut2, inters_cut_off, A, force_units,
+                                              needs_vir, T, TH, D, block_y, W, paired,
+                                              uses_vel}
 
     a = Int32(1)
     w = Int32(TILE_WIDTH)
@@ -3173,8 +3186,8 @@ function force_kernel!(
                         force_i, vir, fj, sh_stage, sh_vel, diag_mask, UInt32(0), UInt32(0),
                         Val(false), lane, segment, coords_i, coords_i_image, atoms_i, vel_i,
                         A, shuf_syms, Val(uses_vel), inters_tuple, boundary, step_n,
-                        Val(r_cut2), r_inner2, Val(force_units), Val(needs_vir), Val(D), T,
-                        Val(W), half, Val(paired))
+                        Val(r_cut2), Val(inters_cut_off), r_inner2, Val(force_units),
+                        Val(needs_vir), Val(D), T, Val(W), half, Val(paired))
         else # EXCLUDED
             eligible_bitmask, special_bitmask = tile_exception_masks(tile_exceptions, i, j,
                                                         lane, n_blocks, r, Val(N))
@@ -3182,8 +3195,8 @@ function force_kernel!(
                         force_i, vir, fj, sh_stage, sh_vel, diag_mask, eligible_bitmask,
                         special_bitmask, Val(true), lane, segment, coords_i, coords_i_image,
                         atoms_i, vel_i, A, shuf_syms, Val(uses_vel), inters_tuple, boundary,
-                        step_n, Val(r_cut2), r_inner2, Val(force_units), Val(needs_vir),
-                        Val(D), T, Val(W), half, Val(paired))
+                        step_n, Val(r_cut2), Val(inters_cut_off), r_inner2, Val(force_units),
+                        Val(needs_vir), Val(D), T, Val(W), half, Val(paired))
         end
         # With `paired` the segments combine these at the end
         if !paired
