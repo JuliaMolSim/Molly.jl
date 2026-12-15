@@ -12,7 +12,8 @@ export
     pe_cutoff,
     force_cutoff,
     pe_apply_cutoff,
-    force_apply_cutoff
+    force_apply_cutoff,
+    applies_cutoff
 
 """
 Base type for non-bonded interaction cutoffs.
@@ -28,17 +29,32 @@ Base.:+(c1::T, ::T) where {T <: AbstractCutoff} = c1
 
 cutoff_sqdist(::AbstractCutoff{0}) = nothing
 cutoff_sqdist(cutoff::AbstractCutoff) = cutoff.dist_cutoff^2
+cutoff_sqdist(dist_cutoff) = dist_cutoff^2
+cutoff_dist(cutoff::AbstractCutoff) = cutoff.dist_cutoff
+cutoff_dist(dist_cutoff) = dist_cutoff
 
 # Squared distance beyond which a pairwise interaction is zero, or nothing if unknown
 @inline function pairwise_zero_beyond(inter)
     if hasproperty(inter, :cutoff)
         return cutoff_sqdist(inter.cutoff)
     elseif hasproperty(inter, :dist_cutoff)
-        return inter.dist_cutoff^2
+        return cutoff_sqdist(inter.dist_cutoff)
     else
         return nothing
     end
 end
+
+"""
+    applies_cutoff(inter)
+
+Whether the [`force`](@ref) of a pairwise interaction is zero beyond the distance given by its
+`cutoff` or `dist_cutoff` field, also when called for a pair beyond that distance.
+
+The default is `false`. Custom pairwise interactions that use [`Molly.force_cutoff`](@ref) with
+the squared distance `r2` can define this as `true`, which lets [`GPUNeighborFinder`](@ref)
+leave out its own cutoff test if it is `true` for all the pairwise interactions.
+"""
+applies_cutoff(inter) = false
 
 @inline max_zero_beyond(inters) = mzb(map(pairwise_zero_beyond, inters))
 @inline max_zero_beyond(::Union{Tuple{}, @NamedTuple{}}) = nothing
@@ -72,20 +88,20 @@ end
 # `x` within the cutoff, zero beyond. Compares `r2` if given, as the neighbor finders do.
 #   `ifelse` saves an instruction on the GPU over multiplying by the `Bool`.
 #   The tiled kernels rely on the `r2` test, see `interactions_cut_off`.
+#   `cutoff` is a cutoff type or a cutoff distance.
 @inline within_cutoff(x, r, dist_cutoff) = ifelse(r <= dist_cutoff, x, zero(x))
-@inline within_cutoff(x, r, ::Nothing, dist_cutoff) = within_cutoff(x, r, dist_cutoff)
-@inline within_cutoff(x, r, r2, dist_cutoff) = ifelse(r2 <= dist_cutoff^2, x, zero(x))
+@inline within_cutoff(x, r, ::Nothing, cutoff) = within_cutoff(x, r, cutoff_dist(cutoff))
+@inline within_cutoff(x, r, r2, cutoff) = ifelse(r2 <= cutoff_sqdist(cutoff), x, zero(x))
 
 function pe_cutoff(cutoff::AbstractCutoff{1}, inter, r, params, r2=nothing)
-    return within_cutoff(pe_apply_cutoff(cutoff, inter, r, params), r, r2,
-                         cutoff.dist_cutoff)
+    return within_cutoff(pe_apply_cutoff(cutoff, inter, r, params), r, r2, cutoff)
 end
 
 function pe_cutoff(cutoff::AbstractCutoff{2}, inter, r, params, r2=nothing)
     return ifelse(
         r <= cutoff.dist_activation,
         pairwise_pe(inter, r, params),
-        within_cutoff(pe_apply_cutoff(cutoff, inter, r, params), r, r2, cutoff.dist_cutoff),
+        within_cutoff(pe_apply_cutoff(cutoff, inter, r, params), r, r2, cutoff),
     )
 end
 
@@ -105,16 +121,14 @@ function force_cutoff(cutoff::AbstractCutoff{0}, inter, r, params, r2=nothing)
 end
 
 function force_cutoff(cutoff::AbstractCutoff{1}, inter, r, params, r2=nothing)
-    return within_cutoff(force_apply_cutoff(cutoff, inter, r, params), r, r2,
-                         cutoff.dist_cutoff)
+    return within_cutoff(force_apply_cutoff(cutoff, inter, r, params), r, r2, cutoff)
 end
 
 function force_cutoff(cutoff::AbstractCutoff{2}, inter, r, params, r2=nothing)
     return ifelse(
         r <= cutoff.dist_activation,
         pairwise_force(inter, r, params),
-        within_cutoff(force_apply_cutoff(cutoff, inter, r, params), r, r2,
-                      cutoff.dist_cutoff),
+        within_cutoff(force_apply_cutoff(cutoff, inter, r, params), r, r2, cutoff),
     )
 end
 
@@ -339,4 +353,33 @@ function force_apply_cutoff(cutoff::PolynomialCutoff, inter, r, params)
     S = 1 - 6t^5 + 15t^4 - 10t^3
     dS_dr = (-30t^4 + 60t^3 - 30t^2) / (cutoff.dist_cutoff - cutoff.dist_activation)
     return S * pairwise_force(inter, r, params) - dS_dr * pairwise_pe(inter, r, params)
+end
+
+# `cutoff` with its squared distance stored, so that the tiled kernels read it as a kernel
+#   parameter, see `tile_interactions`. Otherwise behaves as `cutoff`.
+struct TileCutoff{P, C, D} <: AbstractCutoff{P}
+    cutoff::C
+    sqdist_cutoff::D
+end
+
+tile_cutoff(cutoff::AbstractCutoff{0}) = cutoff
+
+function tile_cutoff(cutoff::AbstractCutoff{P}) where P
+    sqdist = cutoff_sqdist(cutoff)
+    return TileCutoff{P, typeof(cutoff), typeof(sqdist)}(cutoff, sqdist)
+end
+
+cutoff_sqdist(cutoff::TileCutoff) = getfield(cutoff, :sqdist_cutoff)
+
+function Base.getproperty(cutoff::TileCutoff, name::Symbol)
+    name in (:cutoff, :sqdist_cutoff) && return getfield(cutoff, name)
+    return getproperty(getfield(cutoff, :cutoff), name)
+end
+
+function pe_apply_cutoff(c::TileCutoff, inter, r, params)
+    return pe_apply_cutoff(c.cutoff, inter, r, params)
+end
+
+function force_apply_cutoff(c::TileCutoff, inter, r, params)
+    return force_apply_cutoff(c.cutoff, inter, r, params)
 end

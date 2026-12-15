@@ -1,3 +1,15 @@
+# Their force does not apply the cutoff, which only the second one claims to do
+struct IgnoresCutoffInter{C} <: PairwiseInteraction
+    cutoff::C
+end
+
+struct ClaimsCutoffInter{C} <: PairwiseInteraction
+    cutoff::C
+end
+
+Molly.force(::Union{IgnoresCutoffInter, ClaimsCutoffInter}, dr, args...) = dr
+Molly.applies_cutoff(::ClaimsCutoffInter) = true
+
 @testset "Tiled GPUNeighborFinder kernels" begin
     # The tiled kernels of GPUNeighborFinder are KernelAbstractions/KernelInterface kernels,
     #   so they run on every GPU backend that supports them and also with `Array`s on the
@@ -332,5 +344,33 @@
             @test from_device(buffers.interacting_tiles_type)[1:n_live] == types[keep]
             @test from_device(buffers.interacting_tiles_diag)[1:n_live] == tiles_diag[keep]
         end
+    end
+
+    # The kernels only leave out their cutoff test if all interactions apply their cutoff
+    let cutoff = DistanceCutoff(1.0)
+        lj, ignores, claims = LennardJones(cutoff=cutoff), IgnoresCutoffInter(cutoff),
+                              ClaimsCutoffInter(cutoff)
+        rf_tile = Molly.tile_interaction(CoulombReactionField(dist_cutoff=1.0))
+        @test Molly.pairwise_zero_beyond(rf_tile) == 1.0
+        @test Molly.interactions_cut_off((lj, claims), 1.0)
+        @test Molly.interactions_cut_off((lj=lj, claims=claims), 1.0)
+        @test !Molly.interactions_cut_off((lj, claims), 0.9)
+        @test !Molly.interactions_cut_off((lj, ignores), 1.0)
+        @test !Molly.interactions_cut_off((LennardJones(),), 1.0)
+    end
+    for AT in filter(AT -> AT <: AbstractGPUArray, tiled_array_types)
+        n_atoms, r_cut, boundary = 100, 1.0, CubicBoundary(3.0)
+        coords = place_atoms(n_atoms, boundary; min_dist=0.1)
+        sys = System(atoms=to_device([Atom(index=i, mass=10.0) for i in 1:n_atoms], AT),
+                     coords=to_device(coords, AT), boundary=boundary,
+                     pairwise_inters=(IgnoresCutoffInter(DistanceCutoff(r_cut)),),
+                     neighbor_finder=GPUNeighborFinder(n_atoms=n_atoms, dist_cutoff=1.2,
+                                                       array_type=AT),
+                     force_units=NoUnits, energy_units=NoUnits)
+        fs_ref = map(coords) do c_i
+            sum(dr -> (sum(abs2, dr) <= r_cut^2 ? -dr : zero(dr)),
+                vector(c_i, c_j, boundary) for c_j in coords)
+        end
+        @test maximum(norm.(from_device(forces(sys)) .- fs_ref)) < 1e-10
     end
 end

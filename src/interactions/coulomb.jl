@@ -927,12 +927,12 @@ parameter_fields(::Type{<:CoulombReactionField}) =
     r = sqrt(r2)
     inv_r = inv(r)
 
+    rc = cutoff_dist(inter.dist_cutoff)
     if special
         # 1-4 interactions do not use the reaction field approximation
-        krf = inv(inter.dist_cutoff^3) * 0
+        krf = inv(rc^3) * 0
     else
-        krf, _ = reaction_field_constants(inter.dist_cutoff, inter.solvent_dielectric,
-                                          inter.solute_dielectric)
+        krf, _ = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
     end
 
     f = (ke * qi * qj) * (inv_r - 2 * krf * r2) * inv_r^2
@@ -956,13 +956,13 @@ end
     qi, qj = charge(atom_i), charge(atom_j)
     r = sqrt(r2)
 
+    rc = cutoff_dist(inter.dist_cutoff)
     if special
         # 1-4 interactions do not use the reaction field approximation
-        krf = inv(inter.dist_cutoff^3) * 0
-        crf = inv(inter.dist_cutoff) * 0
+        krf = inv(rc^3) * 0
+        crf = inv(rc) * 0
     else
-        krf, crf = reaction_field_constants(inter.dist_cutoff, inter.solvent_dielectric,
-                                            inter.solute_dielectric)
+        krf, crf = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
     end
 
     pe = (ke * qi * qj) * (inv(r) + krf * r2 - crf)
@@ -1125,11 +1125,11 @@ end
         return zero_pairwise_force(dr, force_units)
     end
 
+    rc = cutoff_dist(inter.dist_cutoff)
     if special
-        krf = inv(inter.dist_cutoff^3) * 0
+        krf = inv(rc^3) * 0
     else
-        krf, _ = reaction_field_constants(inter.dist_cutoff, inter.solvent_dielectric,
-                                          inter.solute_dielectric)
+        krf, _ = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
     end
 
     inv_r = inv(r)
@@ -1163,12 +1163,12 @@ end
         return zero_pairwise_energy(dr, energy_units)
     end
 
+    rc = cutoff_dist(inter.dist_cutoff)
     if special
-        krf = inv(inter.dist_cutoff^3) * 0
-        crf = inv(inter.dist_cutoff) * 0
+        krf = inv(rc^3) * 0
+        crf = inv(rc) * 0
     else
-        krf, crf = reaction_field_constants(inter.dist_cutoff, inter.solvent_dielectric,
-                                            inter.solute_dielectric)
+        krf, crf = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
     end
 
     pe = λ * (ke * qij) * (inv(r) + krf * r2 - crf)
@@ -1314,7 +1314,7 @@ end
     if iszero_value(r)
         return zero_pairwise_force(dr, force_units)
     end
-    rc = inter.dist_cutoff
+    rc = cutoff_dist(inter.dist_cutoff)
 
     if special
         krf = inv(rc^3) * zero(T)
@@ -1363,7 +1363,7 @@ end
 
     r2 = sum(abs2, dr)
     r = sqrt(r2)
-    rc = inter.dist_cutoff
+    rc = cutoff_dist(inter.dist_cutoff)
 
     if λ >= 1 && λR >= 1
         if iszero_value(r)
@@ -1550,7 +1550,7 @@ end
         return zero_pairwise_force(dr, force_units)
     end
 
-    rc = inter.dist_cutoff
+    rc = cutoff_dist(inter.dist_cutoff)
 
     if special
         krf = inv(rc^3) * zero(T)
@@ -1602,7 +1602,7 @@ end
 
     r2 = sum(abs2, dr)
     r = sqrt(r2)
-    rc = inter.dist_cutoff
+    rc = cutoff_dist(inter.dist_cutoff)
 
     if special
         krf = inv(rc^3) * zero(T)

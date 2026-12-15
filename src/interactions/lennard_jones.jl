@@ -110,15 +110,20 @@ function ϵ_mixing(::ZeroσGeometricMixing, atom_i, atom_j, args...)
     return xy_mixing(GeometricMixing(), ϵ_or_zero(atom_i), ϵ_or_zero(atom_j), args...)
 end
 
-# zero epsilon for sigma=0 in all unsafe mixings (LorentzMixing, custom)
+# zero epsilon for sigma=0 in mixings that do not give a zero sigma themselves
 ϵ_or_zero(atom) = ifelse(iszero_value(atom.σ), zero(atom.ϵ), atom.ϵ)
 tile_ϵ_mixing(::GeometricMixing) = GeometricMixing()
 tile_ϵ_mixing(σ_mixing) = ZeroσGeometricMixing()
 
-function tile_interaction(inter::LennardJones{<:Any, LJZeroShortcut, <:Any,
-                                              GeometricMixing})
-    return LennardJones(inter.cutoff, inter.use_neighbors, nothing, inter.σ_mixing,
-                        tile_ϵ_mixing(inter.σ_mixing), inter.weight_special)
+# The σ mixings that are finite for atoms with σ = 0. Custom ones may need the shortcut.
+const FiniteσMixing = Union{LorentzMixing, GeometricMixing, WaldmanHaglerMixing}
+
+# The shortcut and the mixing of ϵ in the tiled kernels
+tile_lj_shortcut(shortcut, σ_mixing, ϵ_mixing) = (shortcut, ϵ_mixing)
+function tile_lj_shortcut(::LJZeroShortcut,
+                          σ_mixing::Union{FiniteσMixing, MixingException{<:FiniteσMixing}},
+                          ::GeometricMixing)
+    return (nothing, tile_ϵ_mixing(σ_mixing))
 end
 
 function pairwise_force(::LennardJones, r, (σ2, ϵ))

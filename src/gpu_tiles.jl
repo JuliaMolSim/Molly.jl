@@ -491,9 +491,10 @@ function kernel_pair_cutoff_2(sys, pairwise_inters)
     return min(inter_cutoff_2, nf_cutoff_2)
 end
 
-# Whether every interaction is zero beyond `r_cut2` by itself, see `pairwise_zero_beyond`, so
+# Whether every interaction is zero beyond `r_cut2` by itself, see `applies_cutoff`, so
 #   that `force_kernel!` does not have to apply the cutoff in tiles without exceptions
 function interactions_cut_off(pairwise_inters, r_cut2)
+    all(applies_cutoff, values(pairwise_inters)) || return false
     inter_cutoff_2 = max_zero_beyond(pairwise_inters)
     return !isnothing(inter_cutoff_2) && inter_cutoff_2 <= r_cut2
 end
@@ -1533,10 +1534,49 @@ end
 The pairwise interactions as the tiled kernels evaluate them.
 The work-items of a segment wait for each other, so a shortcut that only skips the work of
 some pairs saves no time in a tile, and its test and branch cost instructions. An
-interaction can drop such a shortcut here, see `LennardJones`.
+interaction can drop such a shortcut here, see `tile_lj_shortcut`.
 =#
 tile_interactions(inters) = map(tile_interaction, inters)
 tile_interaction(inter) = inter
+
+# These store the squared cutoff for the r^2 check, see `TileCutoff`
+const CutoffInteraction = Union{Buckingham, DoubleExponential, DoubleExponentialSoftCore,
+            LennardJonesScaled, LennardJonesSoftCoreBeutler, LennardJonesSoftCoreGapsys,
+            AshbaughHatch, Coulomb, CoulombScaled, CoulombSoftCoreBeutler,
+            CoulombSoftCoreGapsys, Yukawa, Gravity}
+# These also drop `LJZeroShortcut`
+const LJInteraction = Union{LennardJones, SoftSphere, Mie}
+const EwaldInteraction = Union{CoulombEwald, CoulombEwaldScaled, CoulombSoftCoreBeutlerEwald,
+                               CoulombSoftCoreGapsysEwald}
+
+applies_cutoff(::Union{CutoffInteraction, LJInteraction, AbstractReactionField,
+                       EwaldInteraction}) = true
+
+function tile_interaction(inter::CutoffInteraction)
+    return replace_fields(inter, (cutoff=tile_cutoff(inter.cutoff),))
+end
+
+function tile_interaction(inter::LJInteraction)
+    shortcut, ϵ_mixing = tile_lj_shortcut(inter.shortcut, inter.σ_mixing, inter.ϵ_mixing)
+    return replace_fields(inter, (cutoff=tile_cutoff(inter.cutoff), shortcut=shortcut,
+                                  ϵ_mixing=ϵ_mixing))
+end
+
+function tile_interaction(inter::AbstractReactionField)
+    dist_cutoff = tile_cutoff(DistanceCutoff(inter.dist_cutoff))
+    return replace_fields(inter, (dist_cutoff=dist_cutoff,))
+end
+
+function tile_interaction(inter::EwaldInteraction)
+    dist_cutoff = tile_cutoff(DistanceCutoff(inter.dist_cutoff))
+    return replace_fields(inter, (dist_cutoff=dist_cutoff,), Val(uses_approximate_erfc(inter)))
+end
+
+# `inter` with the given fields replaced. `args` follow the fields in the constructor.
+function replace_fields(inter::T, new_fields::NamedTuple, args...) where T
+    fields = NamedTuple{fieldnames(T)}(ntuple(i -> getfield(inter, i), Val(fieldcount(T))))
+    return Base.typename(T).wrapper(merge(fields, new_fields)..., args...)
+end
 
 #=
 Launch `force_kernel!` with `block_y` tiles per work-group, or fewer if the backend or the
