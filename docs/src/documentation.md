@@ -425,7 +425,8 @@ Certain quantities such as the [`potential_energy`](@ref) and the [`virial`](@re
 This can be set with `float_type_high` but should generally be left as the default `Float64`.
 
 The nonbonded method can be selected using the `nonbonded_method` keyword argument to [`System`](@ref).
-This can can be an instance of [`SetupCoulombReactionField`](@ref) (reaction field method), [`SetupPME`](@ref) (particle mesh Ewald summation), [`SetupEwald`](@ref) (Ewald summation, slow), [`SetupCoulomb`](@ref) or a cutoff like [`DistanceCutoff`](@ref) (short range only).
+This can be an instance of [`SetupCoulombReactionField`](@ref) (reaction field method), [`SetupPME`](@ref) (particle mesh Ewald summation), [`SetupESP`](@ref) (Ewald summation with prolates), [`SetupEwald`](@ref) (Ewald summation, slow), [`SetupCoulomb`](@ref) or a cutoff like [`DistanceCutoff`](@ref) (short range only).
+[`SetupESP`](@ref) reaches the accuracy of [`SetupPME`](@ref) with a much coarser mesh, which makes the long range part cheaper, particularly for large systems and tight tolerances.
 By default the Lennard-Jones potential has a hard cutoff set at `dist_cutoff`, but this can be changed by passing a cutoff to `lj_cutoff`.
 
 To run with constraints, use the `constraints` (`:none`, `:hbonds`, `:allbonds` or `:hangles`) and `rigid_water` keyword arguments.
@@ -1071,6 +1072,7 @@ The available pairwise interactions are:
 - [`CoulombSoftCoreBeutlerReactionField`](@ref)
 - [`CoulombSoftCoreGapsysReactionField`](@ref)
 - [`CoulombEwald`](@ref)
+- [`CoulombProlate`](@ref)
 - [`CoulombSoftCoreBeutlerEwald`](@ref)
 - [`CoulombSoftCoreGapsysEwald`](@ref)
 - [`Yukawa`](@ref)
@@ -1087,6 +1089,7 @@ The available specific interactions (1-5 atoms) are:
 - [`LennardJones14SoftCoreBeutler`](@ref) - 2 atoms
 - [`LennardJones14SoftCoreGapsys`](@ref) - 2 atoms
 - [`EwaldExclusion`](@ref) - 2 atoms
+- [`ProlateExclusion`](@ref) - 2 atoms
 - [`CoulombReactionFieldExclusion`](@ref) - 2 atoms
 - [`HarmonicAngle`](@ref) - 3 atoms
 - [`CosineAngle`](@ref) - 3 atoms
@@ -1099,6 +1102,7 @@ The available specific interactions (1-5 atoms) are:
 The available general interactions are:
 - [`Ewald`](@ref)
 - [`PME`](@ref)
+- [`ESP`](@ref)
 - [`LJDispersionCorrection`](@ref)
 - [`DExpDispersionCorrection`](@ref)
 - [`ImplicitSolventOBC`](@ref)
@@ -1110,6 +1114,7 @@ The available general interactions are:
 In addition there are lambda-scaled variants for many of the above interactions (`λ` or `Scaled` suffixes), which are public but not exported.
 Some interactions combine instances of the above.
 For example, particle mesh Ewald summation uses the [`CoulombEwald`](@ref) pairwise interaction, the [`EwaldExclusion`](@ref) specific interaction and the [`PME`](@ref) general interaction, allowing the short range terms to use the neighbors.
+Ewald summation with prolates combines [`CoulombProlate`](@ref), [`ProlateExclusion`](@ref) and [`ESP`](@ref) in the same way.
 Similarly, the reaction field with `exclusion_correction` uses the [`CoulombReactionField`](@ref) pairwise interaction and the [`CoulombReactionFieldExclusion`](@ref) specific interaction for the excluded pairs and the self terms.
 
 By default, functions like [`potential_energy`](@ref) and [`forces`](@ref) use the interactions in the system.
@@ -1432,7 +1437,7 @@ The following built-in interactions (and their lambda-scaled variants) can use a
 - [`Yukawa`](@ref)
 - [`DoubleExponential`](@ref)
 - [`Gravity`](@ref)
-In addition, [`CoulombReactionField`](@ref), [`CoulombEwald`](@ref) and the implicit solvent and Ewald general interactions have a `dist_cutoff` argument for a cutoff distance.
+In addition, [`CoulombReactionField`](@ref), [`CoulombEwald`](@ref), [`CoulombProlate`](@ref) and the implicit solvent and Ewald general interactions have a `dist_cutoff` argument for a cutoff distance.
 Cutoffs combine well with neighbor finders, provided that the cutoff distance is not greater than the neighbor distance (see [Neighbor finders](@ref) for more).
 
 To define a custom cutoff, you should first decide whether it has one cutoff point (the force/potential energy is modified up to the cutoff distance) or two (the force/potential energy is modified between an activation distance and the cutoff distance).

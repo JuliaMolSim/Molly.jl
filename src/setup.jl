@@ -1686,12 +1686,12 @@ function System(T, TH, AT, atoms, coords, boundary, velocities, atoms_data, virt
                                       using_neighbors, units, T)
 
         excluded_pairs = find_excluded_pairs(eligible, special)
-        exclusion_data = EwaldExclusionData(T(dist_cutoff); error_tol=T(nonbonded_method.error_tol),
-                coulomb_const=convert_setup_quantity(nonbonded_method.coulomb_const, units, T))
+        exclusion_inter, exclusion_data = setup_coulomb_exclusion(nonbonded_method,
+                                                                  dist_cutoff, units, T)
         ewald_exclusions = InteractionList2Atoms(
             to_device([ep[1] for ep in excluded_pairs], AT),
             to_device([ep[2] for ep in excluded_pairs], AT),
-            to_device(fill(EwaldExclusion(), length(excluded_pairs)), AT),
+            to_device(fill(exclusion_inter, length(excluded_pairs)), AT),
             fill("", length(excluded_pairs)),
             exclusion_data,
         )

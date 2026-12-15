@@ -65,13 +65,15 @@ struct SideStream
     stream::CuStream
     started::CuEvent
     finished::CuEvent
+    checkpoint::CuEvent
 end
 
 function side_stream()
     key = (:molly_side_stream, CUDA.device())
     return get!(task_local_storage(), key) do
         SideStream(CuStream(; priority=last(CUDA.priority_range())),
-                   CuEvent(CUDA.EVENT_DISABLE_TIMING), CuEvent(CUDA.EVENT_DISABLE_TIMING))
+                   CuEvent(CUDA.EVENT_DISABLE_TIMING), CuEvent(CUDA.EVENT_DISABLE_TIMING),
+                   CuEvent(CUDA.EVENT_DISABLE_TIMING))
     end::SideStream
 end
 
@@ -104,6 +106,18 @@ function Molly.run_side_work!(f, w::SideWork, shared)
         foreach((x, sync) -> resynchronize!(x, sync, w.main), shared, synchronizing)
     end
     CUDA.record(s.finished, s.stream)
+    return w
+end
+
+function Molly.side_work_checkpoint!(w::SideWork)
+    CUDA.record(w.side.checkpoint, w.main)
+    return w
+end
+
+# Waiting for an event that has not been recorded, or that was recorded at an earlier
+#   step, does nothing
+function Molly.side_work_wait_checkpoint!(w::SideWork)
+    CUDA.wait(w.side.checkpoint, w.side.stream)
     return w
 end
 
@@ -176,6 +190,16 @@ function Molly.wait_check_result!(::CUDABackend, event::CuEvent, scratch)
         end
     end
     return scratch.result_host
+end
+
+# Without the input copy of `mul!`, the internal function was renamed in CUDA.jl 6.6
+function Molly.destructive_bfft!(charge_grid::CuArray, recip_grid::CuArray, bfft_plan)
+    @static if isdefined(CUDA.cuFFT, :unsafe_execute!)
+        CUDA.cuFFT.unsafe_execute!(bfft_plan, recip_grid, charge_grid)
+    else
+        CUDA.cuFFT.execute!(bfft_plan, recip_grid, charge_grid)
+    end
+    return charge_grid
 end
 
 end

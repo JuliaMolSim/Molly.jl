@@ -779,7 +779,7 @@ end
 end
 
 @testset "Alchemical PME on the GPU" begin
-    # PME_λ has its own GPU kernels, compared here with the CPU in Float64.
+    # PME_λ on the GPU, compared here with the CPU in Float64.
     # The box holds copies of waters exactly one cutoff apart, whose pairs the CPU and the
     #   GPU may count differently, so the atoms are moved randomly by a little. Each call on
     #   the GPU gets other coordinates than the call before it, so that a call that used

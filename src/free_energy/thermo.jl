@@ -83,7 +83,7 @@ end
 keep_master_general_inter(inter, λ_atoms) = !(inter isa AbstractEwald && effective_charges_vary(inter, λ_atoms))
 
 function exclusion_charges_vary(inter_list::InteractionList2Atoms, λ_atoms)
-    inter_list.data isa Union{EwaldExclusionData, CoulombReactionFieldExclusionData} || return false
+    scales_charges(inter_list.data) || return false
 
     inds = unique!(vcat(Int.(from_device(inter_list.is)), Int.(from_device(inter_list.js))))
     isempty(inds) && return false

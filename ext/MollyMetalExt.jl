@@ -38,6 +38,10 @@ floats in threadgroup memory that Molly does not use. Without this, the tiled ke
 =#
 Molly.supports_kernel_atomics(::MetalBackend) = true
 
+# The tiled spreading of ESP needs more threadgroup memory than Metal has, see
+#   `supports_tiled_spreading`
+Molly.supports_tiled_spreading(::MetalBackend) = false
+
 ## Compilation
 
 #=

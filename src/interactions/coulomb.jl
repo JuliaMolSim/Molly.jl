@@ -1740,6 +1740,13 @@ end
 
 to_device(x::CoulombReactionFieldExclusionData, ::Type{AT}) where AT = x
 
+#=
+Whether the data of an exclusion correction scale the charges with its `scheduler`, which
+the alchemical setup replaces and the free energy code checks for varying charges.
+=#
+scales_charges(data) = false
+scales_charges(::CoulombReactionFieldExclusionData) = true
+
 # The same charge product as the Ewald exclusions
 @inline function reaction_field_exclusion_qq(data, atom_i, atom_j)
     T = float(typeof(ustrip(data.dist_cutoff)))
@@ -2033,6 +2040,8 @@ electrostatic coupling of the pair, which `scheduler`, a [`Molly.LambdaScheduler
 gives from the `λ` of the atoms mixed with `λ_mixing` and their alchemical roles.
 Should be used alongside [`Ewald`](@ref) or [`PME`](@ref) configured with the same
 electrostatic scheduler.
+A [`CoulombProlate`](@ref) is converted to the same type with the prolate screening in place
+of erfc, for use alongside [`ESP`](@ref).
 """
 struct CoulombEwaldScaled{AE, T, D, LM, SCH, W, C, A} <: PairwiseInteraction
     dist_cutoff::D
@@ -2067,7 +2076,7 @@ use_neighbors(inter::CoulombEwaldScaled) = inter.use_neighbors
 
 required_atom_fields(::CoulombEwaldScaled) = (:charge, :λ, :alch_role)
 
-function Base.zero(coul::CoulombEwaldScaled{AE, T, D, LM, SCH, W, C, A}) where {AE, T, D, LM, SCH, W, C, A}
+function Base.zero(coul::CoulombEwaldScaled{AE, T, D, LM, SCH, W, C}) where {AE, T, D, LM, SCH, W, C}
     return CoulombEwaldScaled(
         zero(D),
         zero(T),
@@ -2076,7 +2085,7 @@ function Base.zero(coul::CoulombEwaldScaled{AE, T, D, LM, SCH, W, C, A}) where {
         coul.scheduler,
         zero(W),
         zero(C),
-        zero(A),
+        zero_screen(coul.α_ewald),
         Val(AE),
     )
 end
@@ -2090,7 +2099,7 @@ function Base.:+(c1::CoulombEwaldScaled{AE}, c2::CoulombEwaldScaled) where AE
         c1.scheduler,
         c1.weight_special + c2.weight_special,
         c1.coulomb_const + c2.coulomb_const,
-        c1.α_ewald + c2.α_ewald,
+        add_screen(c1.α_ewald, c2.α_ewald),
         Val(AE),
     )
 end
@@ -2118,7 +2127,7 @@ end
                        force_units=u"kJ * mol^-1 * nm^-1",
                        special=false,
                        args...) where T
-    ke, α_ewald = inter.coulomb_const, inter.α_ewald
+    ke = inter.coulomb_const
     qq = ewald_pair_qq(inter.scheduler, atom_i, atom_j, Val(T); special=special)
 
     if iszero_value(qq)
@@ -2136,10 +2145,8 @@ end
     if special
         return (f * inter.weight_special) * dr
     else
-        αr = α_ewald * r
-        exp_mαr2 = fast_exp(-αr^2)
-        erfc_αr = calc_erfc(αr, exp_mαr2, uses_approximate_erfc(inter))
-        return (f * (erfc_αr + T(two_over_sqrt_π) * αr * exp_mαr2)) * dr
+        screen, force_screen = softcore_ewald_screen(inter, r)
+        return (f * (screen + r * force_screen)) * dr
     end
 end
 
@@ -2150,7 +2157,7 @@ end
                                   energy_units=u"kJ * mol^-1",
                                   special=false,
                                   args...) where T
-    ke, α_ewald = inter.coulomb_const, inter.α_ewald
+    ke = inter.coulomb_const
     qq = ewald_pair_qq(inter.scheduler, atom_i, atom_j, Val(T); special=special)
 
     if iszero_value(qq)
@@ -2168,10 +2175,8 @@ end
     if special
         return pe * inter.weight_special
     else
-        αr = α_ewald * r
-        exp_mαr2 = fast_exp(-αr^2)
-        erfc_αr = calc_erfc(αr, exp_mαr2, uses_approximate_erfc(inter))
-        return pe * erfc_αr
+        screen, _ = softcore_ewald_screen(inter, r)
+        return pe * screen
     end
 end
 
@@ -2198,14 +2203,29 @@ end
     return pair_role, λ, λR, λ_params, qij
 end
 
-@inline function softcore_ewald_screen(inter, r)
+#=
+The screening s(r) of the short-range part of a λ Ewald interaction and -ds/dr. The
+`α_ewald` field of these interactions holds the Ewald α, giving s(r) = erfc(αr), or for ESP
+the prolate split, see esp.jl.
+=#
+@inline softcore_ewald_screen(inter, r) = ewald_screen(inter.α_ewald, r, inter)
+
+@inline function ewald_screen(α_ewald, r, inter)
     T = typeof(ustrip(inter.coulomb_const))
-    αr = inter.α_ewald * r
+    αr = α_ewald * r
     exp_mαr2 = fast_exp(-αr^2)
-    erfc_αr = calc_erfc(αr, exp_mαr2, uses_approximate_erfc(inter))
-    force_screen = T(two_over_sqrt_π) * inter.α_ewald * exp_mαr2
-    return erfc_αr, force_screen
+    return (calc_erfc(αr, exp_mαr2, uses_approximate_erfc(inter)),
+            T(two_over_sqrt_π) * α_ewald * exp_mαr2)
 end
+
+#=
+`zero` and `+` of an interaction make the shadow that Enzyme accumulates the gradients in
+and sum the gradients over the interactions. The Ewald α is a parameter that gradients
+flow to, so it is zeroed and summed with the other numbers. The prolate split of ESP is a
+fixed function, like the scheduler, which `zero` and `+` keep: ESP is not differentiable.
+=#
+zero_screen(α_ewald) = zero(α_ewald)
+add_screen(α_ewald_1, α_ewald_2) = α_ewald_1 + α_ewald_2
 
 @doc raw"""
     CoulombSoftCoreBeutlerEwald(; dist_cutoff, error_tol=0.0005, α=0.3, use_neighbors=true,
@@ -2223,8 +2243,11 @@ Beutler soft-core distance modification.
 The soft core and ``\lambda``, the electrostatic coupling of the pair, are as for
 [`CoulombSoftCoreBeutler`](@ref).
 Should be used alongside [`Ewald`](@ref) or [`PME`](@ref) configured with the same
-electrostatic scheduler. Special pairs are excluded from the reciprocal-space
-calculation, so their interaction uses the undamped soft-core form.
+electrostatic scheduler.
+A [`CoulombProlate`](@ref) is converted to the same type with the prolate screening in place
+of erfc, for use alongside [`ESP`](@ref).
+Special pairs are excluded from the reciprocal-space calculation, so their interaction uses
+the undamped soft-core form.
 """
 struct CoulombSoftCoreBeutlerEwald{AE, ET, D, A, SM, EM, LM, SCH, W, C, EA} <: PairwiseInteraction
     dist_cutoff::D
@@ -2281,7 +2304,7 @@ required_atom_fields(inter::CoulombSoftCoreBeutlerEwald) = (:charge, :σ, :ϵ, :
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,
             mixing_atom_fields(inter.λ_mixing)...)
 
-function Base.zero(coul::CoulombSoftCoreBeutlerEwald{AE, ET, D, A, SM, EM, LM, SCH, W, C, EA}) where {AE, ET, D, A, SM, EM, LM, SCH, W, C, EA}
+function Base.zero(coul::CoulombSoftCoreBeutlerEwald{AE, ET, D, A, SM, EM, LM, SCH, W, C}) where {AE, ET, D, A, SM, EM, LM, SCH, W, C}
     return CoulombSoftCoreBeutlerEwald(
         zero(D),
         zero(ET),
@@ -2293,7 +2316,7 @@ function Base.zero(coul::CoulombSoftCoreBeutlerEwald{AE, ET, D, A, SM, EM, LM, S
         coul.scheduler,
         zero(W),
         zero(C),
-        zero(EA),
+        zero_screen(coul.α_ewald),
         Val(AE),
     )
 end
@@ -2310,7 +2333,7 @@ function Base.:+(c1::CoulombSoftCoreBeutlerEwald{AE}, c2::CoulombSoftCoreBeutler
         c1.scheduler,
         c1.weight_special + c2.weight_special,
         c1.coulomb_const + c2.coulomb_const,
-        c1.α_ewald + c2.α_ewald,
+        add_screen(c1.α_ewald, c2.α_ewald),
         Val(AE),
     )
 end
@@ -2434,8 +2457,11 @@ Gapsys soft-core polynomial near the origin.
 The soft core and ``\lambda``, the electrostatic coupling of the pair, are as for
 [`CoulombSoftCoreGapsys`](@ref).
 Should be used alongside [`Ewald`](@ref) or [`PME`](@ref) configured with the same
-electrostatic scheduler. Special pairs are excluded from the reciprocal-space
-calculation, so their interaction uses the undamped soft-core form.
+electrostatic scheduler.
+A [`CoulombProlate`](@ref) is converted to the same type with the prolate screening in place
+of erfc, for use alongside [`ESP`](@ref).
+Special pairs are excluded from the reciprocal-space calculation, so their interaction uses
+the undamped soft-core form.
 """
 struct CoulombSoftCoreGapsysEwald{AE, ET, D, A, SQ, LM, SCH, W, C, EA} <: PairwiseInteraction
     dist_cutoff::D
@@ -2489,7 +2515,7 @@ use_neighbors(inter::CoulombSoftCoreGapsysEwald) = inter.use_neighbors
 required_atom_fields(inter::CoulombSoftCoreGapsysEwald) = (:charge, :λ, :alch_role,
             mixing_atom_fields(inter.λ_mixing)...)
 
-function Base.zero(coul::CoulombSoftCoreGapsysEwald{AE, ET, D, A, SQ, LM, SCH, W, C, EA}) where {AE, ET, D, A, SQ, LM, SCH, W, C, EA}
+function Base.zero(coul::CoulombSoftCoreGapsysEwald{AE, ET, D, A, SQ, LM, SCH, W, C}) where {AE, ET, D, A, SQ, LM, SCH, W, C}
     return CoulombSoftCoreGapsysEwald(
         zero(D),
         zero(ET),
@@ -2500,7 +2526,7 @@ function Base.zero(coul::CoulombSoftCoreGapsysEwald{AE, ET, D, A, SQ, LM, SCH, W
         coul.scheduler,
         zero(W),
         zero(C),
-        zero(EA),
+        zero_screen(coul.α_ewald),
         Val(AE),
     )
 end
@@ -2516,7 +2542,7 @@ function Base.:+(c1::CoulombSoftCoreGapsysEwald{AE}, c2::CoulombSoftCoreGapsysEw
         c1.scheduler,
         c1.weight_special + c2.weight_special,
         c1.coulomb_const + c2.coulomb_const,
-        c1.α_ewald + c2.α_ewald,
+        add_screen(c1.α_ewald, c2.α_ewald),
         Val(AE),
     )
 end

@@ -1275,7 +1275,8 @@ energy kernel does not.
 # Inlined so that the closure is not allocated
 @inline function run_tiled_kernel!(launch_kernel!::K, buffers, sys, nf::GPUNeighborFinder,
                                    pairwise_inters, step_n, uses_inner::Bool,
-                                   refreshes_inner::Bool, defer::Bool=false) where K
+                                   refreshes_inner::Bool, defer::Bool=false,
+                                   side=nothing) where K
     # Whether the atoms have moved too far for the tile list, the only reason to rebuild it
     #   that is not recorded by the generation counts
     moved = false
@@ -1312,6 +1313,8 @@ energy kernel does not.
     end
     refresh_gpu_tiles!(buffers, sys, nf, pairwise_inters, step_n,
                        gpu_neighbor_refresh_flags(buffers, nf, moved))
+    # General interactions calculated as side work may read the new atom order
+    side_work_checkpoint!(side)
     launch_kernel!()
     (refreshes_inner && nf.auto_update) && record_inner_refresh!(tile_reference(buffers, sys))
     return buffers
@@ -1405,13 +1408,13 @@ This works on any backend that `supports_tiled_kernels`, for any array type, whi
 lets the GPU code path be tested with `Array`s on the CPU backend of KernelAbstractions.
 =#
 function tiled_pairwise_forces!(buffers, sys, pairwise_inters, ::Val{needs_vir}, step_n,
-                                defer::Bool=false) where needs_vir
+                                defer::Bool=false, side=nothing) where needs_vir
     nf = tiled_neighbor_finder(sys)
     r_cut2 = kernel_pair_cutoff_2(sys, pairwise_inters)
     launch_kernel! = () -> launch_force_kernel!(buffers, sys, pairwise_inters, r_cut2,
                                                 Val(needs_vir), step_n)
     run_tiled_kernel!(launch_kernel!, buffers, sys, nf, pairwise_inters, step_n, true, true,
-                      defer)
+                      defer, side)
     defer || reverse_reorder_forces_gpu!(buffers, sys)
     return buffers
 end
@@ -1465,9 +1468,9 @@ can be added to it in the meantime. `gpu_forces_concurrent!` instead calls
 =#
 function start_pairwise_forces_gpu!(buffers, sys::System{D, <:AbstractGPUArray},
                                     pairwise_inters, ::Nothing, ::Val{needs_vir},
-                                    step_n) where {D, needs_vir}
+                                    step_n, side=nothing) where {D, needs_vir}
     return tiled_pairwise_forces!(buffers, sys, pairwise_inters, Val(needs_vir), step_n,
-                                  true)
+                                  true, side)
 end
 
 function finish_pairwise_forces_gpu!(buffers, sys::System{D, <:AbstractGPUArray},
