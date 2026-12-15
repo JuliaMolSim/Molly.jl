@@ -54,56 +54,66 @@ end
 @inline skip_pair_cutoff(sqdist_cutoff, r2) = r2 > sqdist_cutoff
 
 """
-    pe_cutoff(cutoff, inter, r, params)
+    pe_cutoff(cutoff, inter, r, params, r2=nothing)
 
 The potential of a pairwise interaction with a cutoff applied.
 
-Custom pairwise interactions can implement this function and use it in their
-[`potential_energy`](@ref) function to allow the application of arbitrary cutoffs.
+Custom pairwise interactions can call this function in their [`potential_energy`](@ref)
+function to apply any cutoff. To define a new cutoff, implement
+[`Molly.pe_apply_cutoff`](@ref).
 `params` is generally a tuple of parameters and must not depend on the distance `r`.
+If the squared distance `r2` is given, it is compared with the squared cutoff distance
+rather than `r` with the cutoff distance, as the neighbor finders do.
 """
-function pe_cutoff(cutoff::AbstractCutoff{0}, inter, r, params)
+function pe_cutoff(cutoff::AbstractCutoff{0}, inter, r, params, r2=nothing)
     return pairwise_pe(inter, r, params)
 end
 
-# `ifelse` with zero rather than multiplying by the `Bool` avoids the sign handling of
-#   `Bool` multiplication, which is an extra instruction per pair on the GPU
+# `x` within the cutoff, zero beyond. Compares `r2` if given, as the neighbor finders do.
+#   `ifelse` saves an instruction on the GPU over multiplying by the `Bool`.
 @inline within_cutoff(x, r, dist_cutoff) = ifelse(r <= dist_cutoff, x, zero(x))
+@inline within_cutoff(x, r, ::Nothing, dist_cutoff) = within_cutoff(x, r, dist_cutoff)
+@inline within_cutoff(x, r, r2, dist_cutoff) = ifelse(r2 <= dist_cutoff^2, x, zero(x))
 
-function pe_cutoff(cutoff::AbstractCutoff{1}, inter, r, params)
-    return within_cutoff(pe_apply_cutoff(cutoff, inter, r, params), r, cutoff.dist_cutoff)
+function pe_cutoff(cutoff::AbstractCutoff{1}, inter, r, params, r2=nothing)
+    return within_cutoff(pe_apply_cutoff(cutoff, inter, r, params), r, r2,
+                         cutoff.dist_cutoff)
 end
 
-function pe_cutoff(cutoff::AbstractCutoff{2}, inter, r, params)
+function pe_cutoff(cutoff::AbstractCutoff{2}, inter, r, params, r2=nothing)
     return ifelse(
         r <= cutoff.dist_activation,
         pairwise_pe(inter, r, params),
-        within_cutoff(pe_apply_cutoff(cutoff, inter, r, params), r, cutoff.dist_cutoff),
+        within_cutoff(pe_apply_cutoff(cutoff, inter, r, params), r, r2, cutoff.dist_cutoff),
     )
 end
 
 """
-    force_cutoff(cutoff, inter, r, params)
+    force_cutoff(cutoff, inter, r, params, r2=nothing)
 
 The force of a pairwise interaction with a cutoff applied.
 
-Custom pairwise interactions can implement this function and use it in their
-[`force`](@ref) function to allow the application of arbitrary cutoffs.
+Custom pairwise interactions can call this function in their [`force`](@ref) function to
+apply any cutoff. To define a new cutoff, implement [`Molly.force_apply_cutoff`](@ref).
 `params` is generally a tuple of parameters and must not depend on the distance `r`.
+If the squared distance `r2` is given, it is compared with the squared cutoff distance
+rather than `r` with the cutoff distance, as the neighbor finders do.
 """
-function force_cutoff(cutoff::AbstractCutoff{0}, inter, r, params)
+function force_cutoff(cutoff::AbstractCutoff{0}, inter, r, params, r2=nothing)
     return pairwise_force(inter, r, params)
 end
 
-function force_cutoff(cutoff::AbstractCutoff{1}, inter, r, params)
-    return within_cutoff(force_apply_cutoff(cutoff, inter, r, params), r, cutoff.dist_cutoff)
+function force_cutoff(cutoff::AbstractCutoff{1}, inter, r, params, r2=nothing)
+    return within_cutoff(force_apply_cutoff(cutoff, inter, r, params), r, r2,
+                         cutoff.dist_cutoff)
 end
 
-function force_cutoff(cutoff::AbstractCutoff{2}, inter, r, params)
+function force_cutoff(cutoff::AbstractCutoff{2}, inter, r, params, r2=nothing)
     return ifelse(
         r <= cutoff.dist_activation,
         pairwise_force(inter, r, params),
-        within_cutoff(force_apply_cutoff(cutoff, inter, r, params), r, cutoff.dist_cutoff),
+        within_cutoff(force_apply_cutoff(cutoff, inter, r, params), r, r2,
+                      cutoff.dist_cutoff),
     )
 end
 

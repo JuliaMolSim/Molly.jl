@@ -51,7 +51,7 @@ end
     σ2 = σ^2
     params = (σ2, ϵ)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     return (f * inv_r) * dr
 end
 
@@ -74,11 +74,12 @@ end
     ϵ = ϵ_mixing(inter.ϵ_mixing, atom_i, atom_j)
 
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     σ2 = σ^2
     params = (σ2, ϵ)
 
-    return pe_cutoff(cutoff, inter, r, params)
+    return pe_cutoff(cutoff, inter, r, params, r2)
 end
 
 function pairwise_pe(::SoftSphere, r, (σ2, ϵ))

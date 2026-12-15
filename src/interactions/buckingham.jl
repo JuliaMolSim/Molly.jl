@@ -78,7 +78,7 @@ parameter_fields(::Type{<:Buckingham}) = ((:weight_special, "weight_14"),)
     inv_r = inv(r)
     params = (A, B, C)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     fdr = (f * inv_r) * dr
     if special
         return fdr * inter.weight_special
@@ -106,10 +106,11 @@ end
     C = C_mixing(inter.C_mixing, atom_i, atom_j, special)
 
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     params = (A, B, C)
 
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     if special
         return pe * inter.weight_special
     else

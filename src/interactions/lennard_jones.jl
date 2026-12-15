@@ -94,7 +94,7 @@ parameter_fields(::Type{<:LennardJones}) = ((:weight_special, "weight_14"),)
     σ2 = σ^2
     params = (σ2, ϵ)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     if special
         return (f * inv_r * inter.weight_special) * dr
     else
@@ -141,11 +141,12 @@ end
     ϵ = ϵ_mixing(inter.ϵ_mixing, atom_i, atom_j)
 
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     σ2 = σ^2
     params = (σ2, ϵ)
 
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     if special
         return pe * inter.weight_special
     else
@@ -787,7 +788,7 @@ end
     inv_r = inv(r)
 
     params = (σ^2, ϵ)
-    f = force_cutoff(inter.cutoff, inter, r, params)
+    f = force_cutoff(inter.cutoff, inter, r, params, r2)
     fdr = (λ * f * inv_r) * dr
     return special ? fdr * inter.weight_special : fdr
 end
@@ -815,13 +816,14 @@ end
         return zero_pairwise_energy(dr, energy_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         return zero_pairwise_energy(dr, energy_units)
     end
 
     params = (σ^2, ϵ)
-    pe = λ * pe_cutoff(inter.cutoff, inter, r, params)
+    pe = λ * pe_cutoff(inter.cutoff, inter, r, params, r2)
     return special ? pe * inter.weight_special : pe
 end
 
@@ -946,7 +948,8 @@ end
         return zero_pairwise_force(dr, force_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         return zero_pairwise_force(dr, force_units)
     end
@@ -958,7 +961,7 @@ end
         params = (σ2, ϵ, nothing, nothing)
         
         # Call standard LJ cutoff logic.
-        f = force_cutoff(inter.cutoff, inter, r, params) 
+        f = force_cutoff(inter.cutoff, inter, r, params, r2)
         fdr = radial_force_vector(f, r, dr, force_units)
         
         return special ? fdr * inter.weight_special : fdr
@@ -970,7 +973,7 @@ end
     σ6_shift = inter.α * (1 - (λ*λR)) * σ6
     params = (C12, C6, λ, σ6_shift)
 
-    f = force_cutoff(inter.cutoff, inter, r, params)
+    f = force_cutoff(inter.cutoff, inter, r, params, r2)
     fdr = radial_force_vector(f, r, dr, force_units)
 
     return special ? fdr * inter.weight_special : fdr
@@ -1018,11 +1021,12 @@ end
             return zero_pairwise_energy(dr, energy_units)
         end
 
-        r = sqrt(sum(abs2, dr))
+        r2 = sum(abs2, dr)
+        r = sqrt(r2)
         σ2 = σ^2
         params = (σ2, ϵ, nothing, nothing)
 
-        pe = pe_cutoff(inter.cutoff, inter, r, params)
+        pe = pe_cutoff(inter.cutoff, inter, r, params, r2)
 
         if special
             return pe * inter.weight_special
@@ -1033,7 +1037,8 @@ end
 
     σ6 = σ^6
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     C6 = 4 * ϵ * σ6
     C12 = C6 * σ6
     σ6_shift = inter.α * (1 - (λ*λR)) * σ6
@@ -1045,7 +1050,7 @@ end
 
     params = (C12, C6, σ6_shift, λ)
 
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     if special
         return pe * inter.weight_special
     else
@@ -1189,7 +1194,8 @@ end
     end
 
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         return zero_pairwise_force(dr, force_units)
     end
@@ -1198,7 +1204,7 @@ end
     if λ >= 1 && λR>=1
         # Pass standard LJ params tuple (Length 2)
         params = (σ^2, ϵ, nothing, nothing)
-        f = force_cutoff(cutoff, inter, r, params) * dr
+        f = force_cutoff(cutoff, inter, r, params, r2) * dr
         fdr = f * inv(r)
         return special ? fdr * inter.weight_special : fdr
     end
@@ -1212,7 +1218,7 @@ end
     R = inter.α * sqrt(cbrt(val))
 
     params = (C12, C6, λ, R)
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     fdr = (f * inv(r)) * dr
     return special ? fdr * inter.weight_special : fdr
 end
@@ -1259,7 +1265,8 @@ end
     end
 
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
 
     # 3. Fast Path: Standard Lennard Jones
     if λ >= 1 && λR>=1
@@ -1268,7 +1275,7 @@ end
         end
         # Pass standard LJ params tuple (Length 2)
         params = (σ^2, ϵ, nothing, nothing)
-        pe = pe_cutoff(cutoff, inter, r, params)
+        pe = pe_cutoff(cutoff, inter, r, params, r2)
         return special ? pe * inter.weight_special : pe
     end
 
@@ -1285,7 +1292,7 @@ end
     end
 
     params = (C12, C6, λ, R)
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     return special ? pe * inter.weight_special : pe
 end
 
@@ -1416,7 +1423,7 @@ parameter_fields(::Type{<:AshbaughHatch}) = ((:weight_special, "weight_14"),)
     σ2 = σ^2
     params = (σ2, ϵ, λ)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     fdr = (f * inv_r) * dr
     if special
         return fdr * inter.weight_special
@@ -1453,11 +1460,12 @@ end
     λ = λ_mixing(inter.λ_mixing, atom_i, atom_j, special)
 
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     σ2 = σ^2
     params = (σ2, ϵ, λ)
 
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     if special
         return pe * inter.weight_special
     else
