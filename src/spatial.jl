@@ -963,7 +963,8 @@ function torsion_angle(vec_ij, vec_jk, vec_kl)
     return θ
 end
 
-function torsion_vectors(coords_i, coords_j, coords_k, coords_l, boundary)
+# Inlined, as a call from a kernel passes the vectors through local memory on GPUs
+@inline function torsion_vectors(coords_i, coords_j, coords_k, coords_l, boundary)
     ab = vector(coords_i, coords_j, boundary)
     bc = vector(coords_j, coords_k, boundary)
     cd = vector(coords_k, coords_l, boundary)
