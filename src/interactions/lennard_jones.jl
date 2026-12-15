@@ -126,6 +126,42 @@ function tile_lj_shortcut(::LJZeroShortcut,
     return (nothing, tile_ϵ_mixing(σ_mixing))
 end
 
+# The reordered atoms store √ϵ and σ/2 (√σ for geometric mixing), which saves the square root
+#   of the mixing for every pair. With `zero_σ`, atoms with σ = 0 get a zero ϵ.
+struct TileLJAtoms{S, zero_σ} end
+
+const TileLJσMixing = Union{LorentzMixing, GeometricMixing}
+
+tile_lj_atoms(shortcut, σ_mixing, ϵ_mixing) = OwnAtomValues()
+tile_lj_atoms(::LJZeroShortcut, ::S, ::GeometricMixing) where {S <: TileLJσMixing} =
+                                                                    TileLJAtoms{S, true}()
+tile_lj_atoms(::Nothing, ::S, ::GeometricMixing) where {S <: TileLJσMixing} =
+                                                                    TileLJAtoms{S, false}()
+
+tile_atom_values_apply(::TileLJAtoms, ::Type{<:Atom{<:Any, <:Any, <:Any, S, E}}) where {
+                                S <: Number, E <: Number} = true
+
+tile_σ(::Type{LorentzMixing}, σ) = σ / 2
+tile_σ(::Type{GeometricMixing}, σ) = sqrt(abs(σ))
+
+function tile_atom(::TileLJAtoms{S, zero_σ}, atom) where {S, zero_σ}
+    sqrt_ϵ = sqrt(abs(atom.ϵ))
+    ϵ = ifelse(zero_σ && iszero_value(atom.σ), zero(sqrt_ϵ), sqrt_ϵ)
+    return Atom(atom.index, atom.atom_type, atom.mass, atom.charge, tile_σ(S, atom.σ), ϵ,
+                atom.λ, atom.alch_role)
+end
+
+# The mixing rules for `TileLJAtoms`
+struct TileSumMixing end
+struct TileProductMixing end
+
+σ_mixing(::TileSumMixing, atom_i, atom_j, args...) = atom_i.σ + atom_j.σ
+σ_mixing(::TileProductMixing, atom_i, atom_j, args...) = atom_i.σ * atom_j.σ
+ϵ_mixing(::TileProductMixing, atom_i, atom_j, args...) = atom_i.ϵ * atom_j.ϵ
+
+tile_σ_mixing(::LorentzMixing) = TileSumMixing()
+tile_σ_mixing(::GeometricMixing) = TileProductMixing()
+
 function pairwise_force(::LennardJones, r, (σ2, ϵ))
     inv_r = inv(r)
     six_term = (σ2 * inv_r^2) ^ 3

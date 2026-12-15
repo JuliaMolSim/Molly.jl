@@ -86,6 +86,55 @@
             @test potential_energy(lj_tile, dr, a1, a2) == potential_energy(lj, dr, a1, a2)
         end
     end
+    # Atoms that store σ/2 or √σ and √ϵ for the tiled kernels give the same results
+    for σ_mix in (Molly.LorentzMixing(), Molly.GeometricMixing()),
+            lj_shortcut in (Molly.LJZeroShortcut(), nothing),
+            (l_unit, e_unit) in ((1, 1), (u"nm", u"kJ * mol^-1")),
+            (lj_type, lj_kwargs) in ((LennardJones, (;)), (SoftSphere, (;)),
+                                     (Mie, (m=6, n=12)))
+        lj_ta = lj_type(; cutoff=DistanceCutoff(0.35l_unit), shortcut=lj_shortcut,
+                        σ_mixing=σ_mix, lj_kwargs...)
+        atom_type_ta = typeof(Atom(charge=0.1, σ=0.3l_unit, ϵ=0.2e_unit))
+        ta_values = Molly.tile_atom_values((lj_ta, CoulombEwald(dist_cutoff=0.35l_unit)),
+                                           atom_type_ta)
+        @test ta_values isa Molly.TileLJAtoms
+        lj_ta_tile = Molly.tile_interaction(lj_ta, ta_values)
+        for (σ_a, ϵ_a) in ((0.3, 0.2), (0.0, 0.2), (0.3, 0.0)),
+                (σ_b, ϵ_b) in ((0.25, 0.3), (0.0, 0.3))
+            atom_a = Atom(charge=0.1, σ=σ_a * l_unit, ϵ=ϵ_a * e_unit)
+            atom_b = Atom(charge=-0.2, σ=σ_b * l_unit, ϵ=ϵ_b * e_unit)
+            tile_a = Molly.tile_atom(ta_values, atom_a)
+            tile_b = Molly.tile_atom(ta_values, atom_b)
+            for dr_ab in (SVector(0.3, 0.0, 0.0) * l_unit, SVector(0.1, 0.2, 0.15) * l_unit)
+                @test isapprox(ustrip.(force(lj_ta_tile, dr_ab, tile_a, tile_b)),
+                               ustrip.(force(lj_ta, dr_ab, atom_a, atom_b));
+                               rtol=1e-12, atol=1e-12)
+                @test isapprox(ustrip(potential_energy(lj_ta_tile, dr_ab, tile_a, tile_b)),
+                               ustrip(potential_energy(lj_ta, dr_ab, atom_a, atom_b));
+                               rtol=1e-12, atol=1e-12)
+            end
+        end
+    end
+    atom_type_f64 = Atom{Int, Float64, Float64, Float64, Float64, Float64}
+    lj_ta_ref = LennardJones(cutoff=DistanceCutoff(0.35))
+    @test isnothing(Molly.tile_atom_values((lj_ta_ref, DoubleExponential(; dexp_kwargs...)),
+                                           atom_type_f64))
+    @test isnothing(Molly.tile_atom_values((lj_ta_ref,
+                    LennardJones(σ_mixing=Molly.GeometricMixing())), atom_type_f64))
+    @test isnothing(Molly.tile_atom_values((CoulombEwald(dist_cutoff=0.35),), atom_type_f64))
+    @test isnothing(Molly.tile_atom_values((lj_ta_ref,),
+                                           typeof(Atom(σ=(0.3, 0.2), ϵ=(0.2, 0.1)))))
+    # Interactions that do not fit the values stored in the atoms give an error
+    ta_values_ref = Molly.tile_atom_values((lj_ta_ref,), atom_type_f64)
+    for inters in ((lj_ta_ref,), (CoulombEwald(dist_cutoff=0.35),),
+                   (lj_ta_ref, CoulombEwald(dist_cutoff=0.35)))
+        @test length(@inferred Molly.tile_interactions(inters, ta_values_ref)) == length(inters)
+    end
+    for inter in (DoubleExponential(; dexp_kwargs...),
+                  LennardJones(σ_mixing=Molly.GeometricMixing()))
+        @test_throws ArgumentError Molly.tile_interactions((inter,), ta_values_ref)
+        @test_throws ArgumentError Molly.tile_interactions((lj_ta_ref, inter), ta_values_ref)
+    end
     dist_cut = DistanceCutoff(0.35u"nm")
     inter_kwargs(I) = (;)
     inter_kwargs(::Type{Mie}) = (m=6, n=12)

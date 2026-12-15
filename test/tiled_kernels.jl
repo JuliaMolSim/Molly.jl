@@ -373,4 +373,26 @@ Molly.applies_cutoff(::ClaimsCutoffInter) = true
         end
         @test maximum(norm.(from_device(forces(sys)) .- fs_ref)) < 1e-10
     end
+
+    # Interactions can also be given as a named tuple
+    for AT in tiled_array_types
+        n_atoms, r_cut, boundary = 100, 1.0, CubicBoundary(3.0)
+        coords = place_atoms(n_atoms, boundary; min_dist=0.1)
+        atoms = [Atom(index=i, mass=10.0, charge=(isodd(i) ? 0.2 : -0.2), σ=0.2, ϵ=0.2)
+                 for i in 1:n_atoms]
+        lj = LennardJones(use_neighbors=true, cutoff=DistanceCutoff(r_cut))
+        rf = CoulombReactionField(dist_cutoff=r_cut, use_neighbors=true,
+                                  coulomb_const=138.935458)
+        sys_tuple, sys_named = map(((lj, rf), (lj=lj, rf=rf))) do pairwise_inters
+            System(atoms=to_device(atoms, AT), coords=to_device(coords, AT),
+                   boundary=boundary, pairwise_inters=pairwise_inters,
+                   neighbor_finder=GPUNeighborFinder(n_atoms=n_atoms, dist_cutoff=r_cut,
+                                                     array_type=AT),
+                   force_units=NoUnits, energy_units=NoUnits)
+        end
+        @test Molly.tile_atom_values(sys_named) === Molly.tile_atom_values(sys_tuple)
+        AT <: AbstractGPUArray || continue
+        @test from_device(forces(sys_named)) ≈ from_device(forces(sys_tuple))
+        @test potential_energy(sys_named) ≈ potential_energy(sys_tuple)
+    end
 end
