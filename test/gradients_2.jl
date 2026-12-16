@@ -986,9 +986,7 @@ end
 
     # Extract the parameters of an interaction, inject them back and check that the
     #   gradient with respect to each one matches finite differencing
-    # Enzyme currently drops the gradient of the trailing fields of some interaction
-    #   types when they are read back out of a System, those keys are listed in broken
-    function test_params(name, sys_ref, params_dic, broken=())
+    function test_params(name, sys_ref, params_dic)
         @test length(params_dic) > 0
         neighbors = find_neighbors(sys_ref; n_threads=1)
         plan = ParameterPlan(sys_ref, params_dic)
@@ -1017,11 +1015,7 @@ end
             else
                 n_nonzero += 1
                 frac_diff = abs(grad_enzyme - grad_fd) / abs(grad_fd)
-                if any(endswith(param, b) for b in broken)
-                    @test_broken frac_diff < 1e-6
-                else
-                    @test frac_diff < 1e-6
-                end
+                @test frac_diff < 1e-6
             end
         end
         @test n_nonzero > 0 # Guard against a test where nothing affects the energy
@@ -1053,67 +1047,64 @@ end
     end
 
     w = T(0.5) # The 1-4 weight has to be a float to be injected back
-    # See the note on test_params for the broken keys
-    lost_w  = ("weight_14",)
-    lost_wc = ("weight_14", "coulomb_const")
     pairwise_inters = [
         ("LennardJones"     , LennardJones(cutoff=DistanceCutoff(nb_cutoff),
-                                    weight_special=w), lost_w),
+                                    weight_special=w)),
         ("Mie"              , Mie(m=T(6), n=T(12), cutoff=DistanceCutoff(nb_cutoff),
-                                    weight_special=w), lost_w),
+                                    weight_special=w)),
         ("AshbaughHatch"    , AshbaughHatch(cutoff=DistanceCutoff(nb_cutoff),
-                                    weight_special=w), lost_w),
+                                    weight_special=w)),
         ("DoubleExponential", DoubleExponential(α=T(16.766), β=T(4.427), weight_special=w,
-                                    cutoff=DistanceCutoff(nb_cutoff)), ()),
+                                    cutoff=DistanceCutoff(nb_cutoff))),
         ("DoubleExponentialSC", DoubleExponentialSoftCore(α=T(16.766), β=T(4.427),
-                                    weight_special=w, cutoff=DistanceCutoff(nb_cutoff)), ()),
-        ("Gravity"          , Gravity(G=T(1.0)), ()),
+                                    weight_special=w, cutoff=DistanceCutoff(nb_cutoff))),
+        ("Gravity"          , Gravity(G=T(1.0))),
         ("LJSCBeutler"      , LennardJonesSoftCoreBeutler(α=T(0.5), weight_special=w,
-                                    cutoff=DistanceCutoff(nb_cutoff)), ()),
+                                    cutoff=DistanceCutoff(nb_cutoff))),
         ("LJSCGapsys"       , LennardJonesSoftCoreGapsys(α=T(0.85), weight_special=w,
-                                    cutoff=DistanceCutoff(nb_cutoff)), ()),
+                                    cutoff=DistanceCutoff(nb_cutoff))),
         ("Coulomb"          , Coulomb(cutoff=DistanceCutoff(nb_cutoff),
-                                    weight_special=w, coulomb_const=cc), ()),
+                                    weight_special=w, coulomb_const=cc)),
         ("CoulombScaled"    , Molly.CoulombScaled(cutoff=DistanceCutoff(nb_cutoff),
-                                    weight_special=w, coulomb_const=cc), ()),
+                                    weight_special=w, coulomb_const=cc)),
         ("CoulombSCBeutler" , CoulombSoftCoreBeutler(cutoff=DistanceCutoff(nb_cutoff),
-                                    weight_special=w, coulomb_const=cc), ()),
+                                    weight_special=w, coulomb_const=cc)),
         ("CoulombSCGapsys"  , CoulombSoftCoreGapsys(cutoff=DistanceCutoff(nb_cutoff),
-                                    σQ=T(1.0), weight_special=w, coulomb_const=cc), ()),
+                                    σQ=T(1.0), weight_special=w, coulomb_const=cc)),
         ("CoulombRF"        , CoulombReactionField(dist_cutoff=nb_cutoff,
-                                    weight_special=w, coulomb_const=cc), ()),
+                                    weight_special=w, coulomb_const=cc)),
         ("CRFScaled"        , Molly.CoulombReactionFieldScaled(dist_cutoff=nb_cutoff,
-                                    weight_special=w, coulomb_const=cc), ()),
+                                    weight_special=w, coulomb_const=cc)),
         ("CRFSCBeutler"     , CoulombSoftCoreBeutlerReactionField(dist_cutoff=nb_cutoff,
-                                    weight_special=w, coulomb_const=cc), ()),
+                                    weight_special=w, coulomb_const=cc)),
         ("CRFSCGapsys"      , CoulombSoftCoreGapsysReactionField(dist_cutoff=nb_cutoff,
-                                    σQ=T(1.0), weight_special=w, coulomb_const=cc), ()),
+                                    σQ=T(1.0), weight_special=w, coulomb_const=cc)),
         ("CoulombEwald"     , CoulombEwald(dist_cutoff=nb_cutoff,
                                     weight_special=w, coulomb_const=cc,
-                                    approximate_erfc=false), ()),
+                                    approximate_erfc=false)),
         ("CoulombEwaldScaled", Molly.CoulombEwaldScaled(dist_cutoff=nb_cutoff,
                                     weight_special=w, coulomb_const=cc,
-                                    approximate_erfc=false), ()),
+                                    approximate_erfc=false)),
         ("CEwaldSCBeutler"  , CoulombSoftCoreBeutlerEwald(dist_cutoff=nb_cutoff,
                                     weight_special=w, coulomb_const=cc,
-                                    approximate_erfc=false), ()),
+                                    approximate_erfc=false)),
         ("CEwaldSCGapsys"   , CoulombSoftCoreGapsysEwald(dist_cutoff=nb_cutoff, σQ=T(1.0),
                                     weight_special=w, coulomb_const=cc,
-                                    approximate_erfc=false), ()),
+                                    approximate_erfc=false)),
         ("Yukawa"           , Yukawa(cutoff=DistanceCutoff(nb_cutoff),
-                                    weight_special=w, coulomb_const=cc, kappa=T(1.0)), ()),
+                                    weight_special=w, coulomb_const=cc, kappa=T(1.0))),
     ]
-    for (name, inter, broken) in pairwise_inters
+    for (name, inter) in pairwise_inters
         sys_ref = pairwise_sys(inter)
         params_dic = Dict{String, Float64}()
         Molly.extract_block!(params_dic, Molly.parameter_prefix(inter),
                              Molly.parameter_keys(inter), Molly.parameter_values(inter))
-        test_params(name, sys_ref, params_dic, broken)
+        test_params(name, sys_ref, params_dic)
     end
 
     # A λ interaction followed by another one, as an alchemical system has them; the layout
     #   of the first must not drop the gradients of the second
-    let inters = Dict(name => inter for (name, inter, _) in pairwise_inters),
+    let inters = Dict(name => inter for (name, inter) in pairwise_inters),
             sys_ref = System(pairwise_sys(inters["DoubleExponentialSC"]);
                              pairwise_inters=(inters["DoubleExponentialSC"], inters["CoulombScaled"]))
         params_dic = Dict{String, Float64}()
