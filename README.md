@@ -142,6 +142,8 @@ simulate!(sys, simulator, 5_000)
 The above 20 ps simulation looks something like this when you view it in PyMOL:
 ![MD simulation](https://github.com/JuliaMolSim/Molly.jl/raw/master/docs/src/images/sim_6mrr.gif)
 
+Performance is similar to existing software like [OpenMM](https://openmm.org), with benchmarks available in [the paper](http://arxiv.org/abs/2612.18790).
+
 ## Contributing
 
 Contributions are very welcome including reporting bugs, fixing bugs, adding new features, improving performance, adding tests and improving documentation.
