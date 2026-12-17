@@ -157,11 +157,19 @@
         inter_tile = @inferred Molly.tile_interaction(inter)
         field = (hasproperty(inter, :cutoff) ? :cutoff : :dist_cutoff)
         @test getproperty(inter_tile, field) isa Molly.TileCutoff
+        # With the cutoff left to the kernel, the same for pairs within the cutoff
+        inter_kernel_cuts = @inferred Molly.tile_interaction(inter, Val(true))
+        @test isnothing(Molly.pairwise_zero_beyond(inter_kernel_cuts))
         inter isa Union{Buckingham, Gravity} && continue # Need other atoms or units
         for dr in (dr12, dr13, dr14), special in (false, true)
             @test force(inter_tile, dr, a1, a2, u"kJ * mol^-1 * nm^-1", special) ==
                   force(inter, dr, a1, a2, u"kJ * mol^-1 * nm^-1", special)
             @test potential_energy(inter_tile, dr, a1, a2, u"kJ * mol^-1", special) ==
+                  potential_energy(inter, dr, a1, a2, u"kJ * mol^-1", special)
+            norm(dr) <= 0.35u"nm" || continue
+            @test force(inter_kernel_cuts, dr, a1, a2, u"kJ * mol^-1 * nm^-1", special) ==
+                  force(inter, dr, a1, a2, u"kJ * mol^-1 * nm^-1", special)
+            @test potential_energy(inter_kernel_cuts, dr, a1, a2, u"kJ * mol^-1", special) ==
                   potential_energy(inter, dr, a1, a2, u"kJ * mol^-1", special)
         end
     end

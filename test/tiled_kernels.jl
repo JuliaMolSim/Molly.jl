@@ -357,6 +357,16 @@ Molly.applies_cutoff(::ClaimsCutoffInter) = true
         @test !Molly.interactions_cut_off((lj, claims), 0.9)
         @test !Molly.interactions_cut_off((lj, ignores), 1.0)
         @test !Molly.interactions_cut_off((LennardJones(),), 1.0)
+
+        # With more than one interaction they apply one cutoff that is the same for all
+        rf = CoulombReactionField(dist_cutoff=1.0)
+        lj_switch = LennardJones(cutoff=CubicSplineCutoff(0.8, 1.0))
+        @test Molly.kernel_cuts_off((lj, rf), 1.0)
+        @test Molly.kernel_cuts_off((lj=lj_switch, rf=rf), 1.0)
+        @test Molly.kernel_cuts_off((lj, rf), 0.9)
+        @test !Molly.kernel_cuts_off((lj,), 1.0)
+        @test !Molly.kernel_cuts_off((LennardJones(cutoff=DistanceCutoff(0.8)), rf), 1.0)
+        @test !Molly.kernel_cuts_off((LennardJones(), rf), 1.0)
     end
     for AT in filter(AT -> AT <: AbstractGPUArray, tiled_array_types)
         n_atoms, r_cut, boundary = 100, 1.0, CubicBoundary(3.0)

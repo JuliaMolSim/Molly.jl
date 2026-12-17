@@ -356,20 +356,23 @@ function force_apply_cutoff(cutoff::PolynomialCutoff, inter, r, params)
 end
 
 # `cutoff` with its squared distance stored, so that the tiled kernels read it as a kernel
-#   parameter, see `tile_interactions`. Otherwise behaves as `cutoff`.
+#   parameter, see `tile_interactions`. If `sqdist_cutoff` is `nothing` the kernel zeroes the
+#   pairs past the cutoff instead, see `kernel_cuts_off`.
 struct TileCutoff{P, C, D} <: AbstractCutoff{P}
     cutoff::C
     sqdist_cutoff::D
 end
 
-tile_cutoff(cutoff::AbstractCutoff{0}) = cutoff
+tile_cutoff(cutoff::AbstractCutoff{0}, ::Val) = cutoff
 
-function tile_cutoff(cutoff::AbstractCutoff{P}) where P
-    sqdist = cutoff_sqdist(cutoff)
+function tile_cutoff(cutoff::AbstractCutoff{P}, ::Val{kernel_cuts}) where {P, kernel_cuts}
+    sqdist = (kernel_cuts ? nothing : cutoff_sqdist(cutoff))
     return TileCutoff{P, typeof(cutoff), typeof(sqdist)}(cutoff, sqdist)
 end
 
 cutoff_sqdist(cutoff::TileCutoff) = getfield(cutoff, :sqdist_cutoff)
+
+@inline within_cutoff(x, r, r2::Number, ::TileCutoff{<:Any, <:Any, Nothing}) = x
 
 function Base.getproperty(cutoff::TileCutoff, name::Symbol)
     name in (:cutoff, :sqdist_cutoff) && return getfield(cutoff, name)

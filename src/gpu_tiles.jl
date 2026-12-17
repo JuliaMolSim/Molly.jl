@@ -499,6 +499,16 @@ function interactions_cut_off(pairwise_inters, r_cut2)
     return !isnothing(inter_cutoff_2) && inter_cutoff_2 <= r_cut2
 end
 
+# Whether the tiled kernels apply the cutoff once to the sum over several interactions,
+#   which saves instructions. All of them have to reach `r_cut2`.
+function kernel_cuts_off(pairwise_inters, r_cut2)
+    length(pairwise_inters) > 1 || return false
+    return all(values(pairwise_inters)) do inter
+        inter_cutoff_2 = pairwise_zero_beyond(inter)
+        !isnothing(inter_cutoff_2) && inter_cutoff_2 >= r_cut2
+    end
+end
+
 ## Scratch memory
 
 #=
@@ -1537,8 +1547,10 @@ dropped, and Lennard-Jones atoms are stored partly mixed (`TileLJAtom`).
 The work-items of a segment wait for each other, so a shortcut that only skips the work of
 some pairs saves no time in a tile, and its test and branch cost instructions. An
 interaction can drop such a shortcut here, see `tile_lj_shortcut`.
+With `kernel_cuts` as `Val(true)` the interactions leave the cutoff to the kernel, see
+`kernel_cuts_off`.
 =#
-tile_interaction(inter) = inter
+tile_interaction(inter, kernel_cuts=Val(false)) = inter
 
 # These store the squared cutoff for the r^2 check, see `TileCutoff`
 const CutoffInteraction = Union{Buckingham, DoubleExponential, DoubleExponentialSoftCore,
@@ -1553,23 +1565,23 @@ const EwaldInteraction = Union{CoulombEwald, CoulombEwaldScaled, CoulombSoftCore
 applies_cutoff(::Union{CutoffInteraction, LJInteraction, AbstractReactionField,
                        EwaldInteraction}) = true
 
-function tile_interaction(inter::CutoffInteraction)
-    return replace_fields(inter, (cutoff=tile_cutoff(inter.cutoff),))
+function tile_interaction(inter::CutoffInteraction, kernel_cuts=Val(false))
+    return replace_fields(inter, (cutoff=tile_cutoff(inter.cutoff, kernel_cuts),))
 end
 
-function tile_interaction(inter::LJInteraction)
+function tile_interaction(inter::LJInteraction, kernel_cuts=Val(false))
     shortcut, ϵ_mixing = tile_lj_shortcut(inter.shortcut, inter.σ_mixing, inter.ϵ_mixing)
-    return replace_fields(inter, (cutoff=tile_cutoff(inter.cutoff), shortcut=shortcut,
-                                  ϵ_mixing=ϵ_mixing))
+    return replace_fields(inter, (cutoff=tile_cutoff(inter.cutoff, kernel_cuts),
+                                  shortcut=shortcut, ϵ_mixing=ϵ_mixing))
 end
 
-function tile_interaction(inter::AbstractReactionField)
-    dist_cutoff = tile_cutoff(DistanceCutoff(inter.dist_cutoff))
+function tile_interaction(inter::AbstractReactionField, kernel_cuts=Val(false))
+    dist_cutoff = tile_cutoff(DistanceCutoff(inter.dist_cutoff), kernel_cuts)
     return replace_fields(inter, (dist_cutoff=dist_cutoff,))
 end
 
-function tile_interaction(inter::EwaldInteraction)
-    dist_cutoff = tile_cutoff(DistanceCutoff(inter.dist_cutoff))
+function tile_interaction(inter::EwaldInteraction, kernel_cuts=Val(false))
+    dist_cutoff = tile_cutoff(DistanceCutoff(inter.dist_cutoff), kernel_cuts)
     return replace_fields(inter, (dist_cutoff=dist_cutoff,), Val(uses_approximate_erfc(inter)))
 end
 
@@ -1608,14 +1620,16 @@ tile_atoms(::Type{A}, atoms) where A = map(atom -> tile_atom(A, atom), atoms)
 
 # The interactions for reordered atoms of the given type. Other interactions than those of the
 #   system can be given, which have to fit the atoms.
-tile_interactions(inters, A) = map(tile_interaction, inters)
-function tile_interactions(inters, ::Type{<:TileLJAtom{S}}) where S
+function tile_interactions(inters, A, kernel_cuts=Val(false))
+    return map(inter -> tile_interaction(inter, kernel_cuts), inters)
+end
+function tile_interactions(inters, ::Type{<:TileLJAtom{S}}, kernel_cuts=Val(false)) where S
     if !all(inter -> reads_tile_atoms(inter, S), inters)
         throw(ArgumentError("the pairwise interactions given do not read σ and ϵ in the same " *
                             "way as those of the system, use " *
                             "System(sys; pairwise_inters=...) to change the interactions"))
     end
-    return map(tile_interaction, inters)
+    return map(inter -> tile_interaction(inter, kernel_cuts), inters)
 end
 
 #=
@@ -1647,10 +1661,13 @@ function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:
                              ::Val{r_cut2}) where {D, T, TH, needs_vir, block_y, W, paired,
                                                    uses_vel, r_cut2}
     N = length(sys.coords)
+    kernel_cuts = kernel_cuts_off(pairwise_inters, r_cut2)
+    inters_cut_off = !kernel_cuts && interactions_cut_off(pairwise_inters, r_cut2)
     args = (buffers.fs_mat_reordered, buffers.virial_slots, buffers.coords_reordered,
             buffers.velocities_reordered, buffers.atoms_reordered, Val(N), Val(r_cut2),
-            Val(interactions_cut_off(pairwise_inters, r_cut2)), Val(sys.force_units),
-            tile_interactions(pairwise_inters, eltype(buffers.atoms_reordered)), tile_boundary(sys),
+            Val(inters_cut_off), Val(sys.force_units),
+            tile_interactions(pairwise_inters, eltype(buffers.atoms_reordered),
+                              Val(kernel_cuts)), tile_boundary(sys),
             step_n, tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T),
             Val(TH), Val(D), Val(block_y), Val(W), Val(paired), Val(uses_vel),
             buffers.interacting_tiles_i,
@@ -1695,7 +1712,8 @@ function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
     N = length(sys.coords)
     args = (pe_vec_nounits, buffers.coords_reordered, buffers.velocities_reordered,
             buffers.atoms_reordered, Val(N), Val(r_cut2), Val(sys.energy_units),
-            tile_interactions(pairwise_inters, eltype(buffers.atoms_reordered)), tile_boundary(sys),
+            tile_interactions(pairwise_inters, eltype(buffers.atoms_reordered),
+                              Val(kernel_cuts_off(pairwise_inters, r_cut2))), tile_boundary(sys),
             step_n, tile_exceptions(buffers, sys.neighbor_finder), Val(T), Val(TH), Val(D),
             Val(block_y), Val(W), Val(paired), Val(uses_vel), buffers.interacting_tiles_i,
             buffers.interacting_tiles_j, buffers.interacting_tiles_type,
