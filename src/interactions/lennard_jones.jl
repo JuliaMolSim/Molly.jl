@@ -94,12 +94,73 @@ parameter_fields(::Type{<:LennardJones}) = ((:weight_special, "weight_14"),)
     σ2 = σ^2
     params = (σ2, ϵ)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     if special
         return (f * inv_r * inter.weight_special) * dr
     else
         return (f * inv_r) * dr
     end
+end
+
+# The tiled kernels drop `LJZeroShortcut`, as its branch saves no time there. A zero ϵ gives
+#   zero force anyway, and this mixing makes ϵ zero for atoms with σ = 0.
+struct ZeroσGeometricMixing end
+
+function ϵ_mixing(::ZeroσGeometricMixing, atom_i, atom_j, args...)
+    return xy_mixing(GeometricMixing(), ϵ_or_zero(atom_i), ϵ_or_zero(atom_j), args...)
+end
+
+# zero epsilon for sigma=0 in mixings that do not give a zero sigma themselves
+ϵ_or_zero(atom) = ifelse(iszero_value(atom.σ), zero(atom.ϵ), atom.ϵ)
+tile_ϵ_mixing(::GeometricMixing) = GeometricMixing()
+tile_ϵ_mixing(σ_mixing) = ZeroσGeometricMixing()
+
+# The σ mixings that are finite for atoms with σ = 0. Custom ones may need the shortcut.
+const FiniteσMixing = Union{LorentzMixing, GeometricMixing, WaldmanHaglerMixing}
+
+# The shortcut and the mixing of ϵ in the tiled kernels
+tile_lj_shortcut(shortcut, σ_mixing, ϵ_mixing) = (shortcut, ϵ_mixing)
+function tile_lj_shortcut(::LJZeroShortcut,
+                          σ_mixing::Union{FiniteσMixing, MixingException{<:FiniteσMixing}},
+                          ::GeometricMixing)
+    return (nothing, tile_ϵ_mixing(σ_mixing))
+end
+
+# An `Atom` as stored for the tiled kernels, with √ϵ and the part of σ that one atom adds to
+#   the mixing `S`: σ/2 for Lorentz and √σ for geometric mixing. This saves the square root of
+#   the mixing for every pair. Atoms with σ = 0 get a zero ϵ, see `ZeroσGeometricMixing`.
+struct TileLJAtom{S, T, M, C, P, E, L}
+    index::Int32
+    atom_type::T
+    mass::M
+    charge::C
+    σ_part::P
+    sqrt_ϵ::E
+    λ::L
+    alch_role::Int32
+end
+
+tile_σ_part(::Type{LorentzMixing}, σ) = σ / 2
+tile_σ_part(::Type{GeometricMixing}, σ) = sqrt(abs(σ))
+
+# `atom` as an atom of the given type, see `tile_atom_type`
+tile_atom(::Type, atom) = atom
+function tile_atom(::Type{<:TileLJAtom{S}}, atom::Atom{T, M, C, <:Any, <:Any, L}) where {
+                                                                        S, T, M, C, L}
+    σ_part, sqrt_ϵ = tile_σ_part(S, atom.σ), sqrt(abs(ϵ_or_zero(atom)))
+    return TileLJAtom{S, T, M, C, typeof(σ_part), typeof(sqrt_ϵ), L}(atom.index,
+                        atom.atom_type, atom.mass, atom.charge, σ_part, sqrt_ϵ, atom.λ,
+                        atom.alch_role)
+end
+
+σ_mixing(::LorentzMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.σ_part + b.σ_part
+σ_mixing(::GeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.σ_part * b.σ_part
+ϵ_mixing(::GeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.sqrt_ϵ * b.sqrt_ϵ
+ϵ_mixing(::ZeroσGeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.sqrt_ϵ * b.sqrt_ϵ
+
+# The fields to pass between work-items for interactions that read the given fields of `Atom`
+@generated function resolve_atom_fields(::Val{syms}, ::Type{<:TileLJAtom}) where syms
+    return map(s -> (s === :σ ? :σ_part : s === :ϵ ? :sqrt_ϵ : s), syms)
 end
 
 function pairwise_force(::LennardJones, r, (σ2, ϵ))
@@ -122,11 +183,12 @@ end
     ϵ = ϵ_mixing(inter.ϵ_mixing, atom_i, atom_j)
 
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     σ2 = σ^2
     params = (σ2, ϵ)
 
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     if special
         return pe * inter.weight_special
     else
@@ -768,7 +830,7 @@ end
     inv_r = inv(r)
 
     params = (σ^2, ϵ)
-    f = force_cutoff(inter.cutoff, inter, r, params)
+    f = force_cutoff(inter.cutoff, inter, r, params, r2)
     fdr = (λ * f * inv_r) * dr
     return special ? fdr * inter.weight_special : fdr
 end
@@ -796,13 +858,14 @@ end
         return zero_pairwise_energy(dr, energy_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         return zero_pairwise_energy(dr, energy_units)
     end
 
     params = (σ^2, ϵ)
-    pe = λ * pe_cutoff(inter.cutoff, inter, r, params)
+    pe = λ * pe_cutoff(inter.cutoff, inter, r, params, r2)
     return special ? pe * inter.weight_special : pe
 end
 
@@ -927,7 +990,8 @@ end
         return zero_pairwise_force(dr, force_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         return zero_pairwise_force(dr, force_units)
     end
@@ -939,7 +1003,7 @@ end
         params = (σ2, ϵ, nothing, nothing)
         
         # Call standard LJ cutoff logic.
-        f = force_cutoff(inter.cutoff, inter, r, params) 
+        f = force_cutoff(inter.cutoff, inter, r, params, r2)
         fdr = radial_force_vector(f, r, dr, force_units)
         
         return special ? fdr * inter.weight_special : fdr
@@ -951,7 +1015,7 @@ end
     σ6_shift = inter.α * (1 - (λ*λR)) * σ6
     params = (C12, C6, λ, σ6_shift)
 
-    f = force_cutoff(inter.cutoff, inter, r, params)
+    f = force_cutoff(inter.cutoff, inter, r, params, r2)
     fdr = radial_force_vector(f, r, dr, force_units)
 
     return special ? fdr * inter.weight_special : fdr
@@ -999,11 +1063,12 @@ end
             return zero_pairwise_energy(dr, energy_units)
         end
 
-        r = sqrt(sum(abs2, dr))
+        r2 = sum(abs2, dr)
+        r = sqrt(r2)
         σ2 = σ^2
         params = (σ2, ϵ, nothing, nothing)
 
-        pe = pe_cutoff(inter.cutoff, inter, r, params)
+        pe = pe_cutoff(inter.cutoff, inter, r, params, r2)
 
         if special
             return pe * inter.weight_special
@@ -1014,7 +1079,8 @@ end
 
     σ6 = σ^6
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     C6 = 4 * ϵ * σ6
     C12 = C6 * σ6
     σ6_shift = inter.α * (1 - (λ*λR)) * σ6
@@ -1026,7 +1092,7 @@ end
 
     params = (C12, C6, σ6_shift, λ)
 
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     if special
         return pe * inter.weight_special
     else
@@ -1170,7 +1236,8 @@ end
     end
 
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         return zero_pairwise_force(dr, force_units)
     end
@@ -1179,7 +1246,7 @@ end
     if λ >= 1 && λR>=1
         # Pass standard LJ params tuple (Length 2)
         params = (σ^2, ϵ, nothing, nothing)
-        f = force_cutoff(cutoff, inter, r, params) * dr
+        f = force_cutoff(cutoff, inter, r, params, r2) * dr
         fdr = f * inv(r)
         return special ? fdr * inter.weight_special : fdr
     end
@@ -1193,7 +1260,7 @@ end
     R = inter.α * sqrt(cbrt(val))
 
     params = (C12, C6, λ, R)
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     fdr = (f * inv(r)) * dr
     return special ? fdr * inter.weight_special : fdr
 end
@@ -1240,7 +1307,8 @@ end
     end
 
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
 
     # 3. Fast Path: Standard Lennard Jones
     if λ >= 1 && λR>=1
@@ -1249,7 +1317,7 @@ end
         end
         # Pass standard LJ params tuple (Length 2)
         params = (σ^2, ϵ, nothing, nothing)
-        pe = pe_cutoff(cutoff, inter, r, params)
+        pe = pe_cutoff(cutoff, inter, r, params, r2)
         return special ? pe * inter.weight_special : pe
     end
 
@@ -1266,7 +1334,7 @@ end
     end
 
     params = (C12, C6, λ, R)
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     return special ? pe * inter.weight_special : pe
 end
 
@@ -1397,7 +1465,7 @@ parameter_fields(::Type{<:AshbaughHatch}) = ((:weight_special, "weight_14"),)
     σ2 = σ^2
     params = (σ2, ϵ, λ)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     fdr = (f * inv_r) * dr
     if special
         return fdr * inter.weight_special
@@ -1434,11 +1502,12 @@ end
     λ = λ_mixing(inter.λ_mixing, atom_i, atom_j, special)
 
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     σ2 = σ^2
     params = (σ2, ϵ, λ)
 
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     if special
         return pe * inter.weight_special
     else

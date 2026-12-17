@@ -109,7 +109,7 @@ const two_power_sixth = 2 ^ (1 / 6)
     rm = σ * T(two_power_sixth)
     α, β = inter.α, inter.β
     params = (α, β, rm, ϵ)
-    f = force_cutoff(inter.cutoff, inter, r, params)
+    f = force_cutoff(inter.cutoff, inter, r, params, r2)
     fdr = (f * inv_r) * dr
     if special
         return fdr * inter.weight_special
@@ -136,13 +136,14 @@ end
     if shortcut_pair(inter.shortcut, atom_i, atom_j, special)
         return zero_pairwise_energy(dr, energy_units)
     end
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     σ = σ_mixing(inter.σ_mixing, atom_i, atom_j)
     ϵ = ϵ_mixing(inter.ϵ_mixing, atom_i, atom_j)
     rm = σ * T(two_power_sixth)
     α, β = inter.α, inter.β
     params = (α, β, rm, ϵ)
-    pe = pe_cutoff(inter.cutoff, inter, r, params)
+    pe = pe_cutoff(inter.cutoff, inter, r, params, r2)
     if special
         return pe * inter.weight_special
     else
@@ -314,7 +315,7 @@ end
     α_s = T(1.1 + λ_soft * (inter.α - 1.1))
     β_s = T(1 + λ_soft * (inter.β - 1))
     params = (α_s, β_s, rm, ϵ)
-    f = force_cutoff(inter.cutoff, inter, r, params)
+    f = force_cutoff(inter.cutoff, inter, r, params, r2)
     fdr = (λ * f * inv_r) * dr
     if special
         return fdr * inter.weight_special
@@ -345,14 +346,15 @@ end
     if shortcut_pair(inter.shortcut, atom_i, atom_j, special)
         return zero_pairwise_energy(dr, energy_units)
     end
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     rm = σ * T(two_power_sixth)
     # Following  https://doi.org/10.1039/d3dd00070b
     # αs = (1.1 + λ(α − 1.1)) and βs = (1 + λ(β − 1))
     α_s = T(1.1 + λ_soft * (inter.α - 1.1))
     β_s = T(1 + λ_soft * (inter.β - 1))
     params = (α_s, β_s, rm, ϵ)
-    pe = pe_cutoff(inter.cutoff, inter, r, params)
+    pe = pe_cutoff(inter.cutoff, inter, r, params, r2)
     if special
         return λ * pe * inter.weight_special
     else

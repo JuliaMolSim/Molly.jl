@@ -80,7 +80,7 @@ parameter_fields(::Type{<:Coulomb}) =
     qi, qj = charge(atom_i), charge(atom_j)
     params = (ke, qi, qj)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     fdr = (f * inv_r) * dr
     if special
         return fdr * inter.weight_special
@@ -100,13 +100,14 @@ end
                                   energy_units=u"kJ * mol^-1",
                                   special=false,
                                   args...) where C
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     cutoff = inter.cutoff
     ke = inter.coulomb_const
     qi, qj = charge(atom_i), charge(atom_j)
     params = (ke, qi, qj)
 
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     if special
         return pe * inter.weight_special
     else
@@ -238,7 +239,7 @@ parameter_fields(::Type{<:CoulombScaled}) =
     cutoff = inter.cutoff
     params = (ke, qij)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     fdr = (λ * f * inv_r) * dr
     return special ? fdr * inter.weight_special : fdr
 end
@@ -266,7 +267,8 @@ end
         return zero_pairwise_energy(dr, energy_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         return zero_pairwise_energy(dr, energy_units)
     end
@@ -274,7 +276,7 @@ end
     cutoff = inter.cutoff
     params = (ke, qij)
 
-    pe = λ * pe_cutoff(cutoff, inter, r, params)
+    pe = λ * pe_cutoff(cutoff, inter, r, params, r2)
     return special ? pe * inter.weight_special : pe
 end
 
@@ -464,7 +466,8 @@ parameter_fields(::Type{<:CoulombSoftCoreBeutler}) =
         return zero_pairwise_force(dr, force_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         return zero_pairwise_force(dr, force_units)
     end
@@ -474,7 +477,7 @@ parameter_fields(::Type{<:CoulombSoftCoreBeutler}) =
     # Use tuple padding (Nothing) to match length 5 of the alchemical path
     if λ >= 1 && λR >= 1
         params = (ke, qij, nothing, nothing)
-        f = force_cutoff(cutoff, inter, r, params)
+        f = force_cutoff(cutoff, inter, r, params, r2)
         fdr = radial_force_vector(f, r, dr, force_units)
         return special ? fdr * inter.weight_special : fdr
     end
@@ -484,7 +487,7 @@ parameter_fields(::Type{<:CoulombSoftCoreBeutler}) =
     σ6_fac = inter.α * (1 - (λ*λR)) * σ6
 
     params = (ke, qij, σ6_fac, λ)
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     fdr = radial_force_vector(f, r, dr, force_units)
     return special ? fdr * inter.weight_special : fdr
 end
@@ -522,7 +525,8 @@ end
         return zero_pairwise_energy(dr, energy_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     cutoff = inter.cutoff
 
     # 2. Fast Path: Standard Coulomb (λ >= 1.0)
@@ -531,7 +535,7 @@ end
             return zero_pairwise_energy(dr, energy_units)
         end
         params = (ke, qij, nothing, nothing)
-        pe = pe_cutoff(cutoff, inter, r, params)
+        pe = pe_cutoff(cutoff, inter, r, params, r2)
         return special ? pe * inter.weight_special : pe
     end
 
@@ -545,7 +549,7 @@ end
     end
 
     params = (ke, qij, σ6_fac, λ)
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     return special ? pe * inter.weight_special : pe
 end
 
@@ -694,7 +698,8 @@ end
         return zero_pairwise_force(dr, force_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         return zero_pairwise_force(dr, force_units)
     end
@@ -703,7 +708,7 @@ end
     # Fast Path: Standard Coulomb (Length 4)
     if λ >= 1
         params = (ke, qij, nothing, nothing)
-        f = force_cutoff(cutoff, inter, r, params)
+        f = force_cutoff(cutoff, inter, r, params, r2)
         fdr = radial_force_vector(f, r, dr, force_units)
         return special ? fdr * inter.weight_special : fdr
     end
@@ -714,7 +719,7 @@ end
     R = σ6_fac * (oneunit(r) + (inter.σQ * abs(qij)))
     params = (ke, qij, λ, R)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     fdr = radial_force_vector(f, r, dr, force_units)
     return special ? fdr * inter.weight_special : fdr
 end
@@ -751,7 +756,8 @@ end
         return zero_pairwise_energy(dr, energy_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     cutoff = inter.cutoff
 
     if λ >= 1
@@ -759,7 +765,7 @@ end
             return zero_pairwise_energy(dr, energy_units)
         end
         params = (ke, qij, nothing, nothing)
-        pe = pe_cutoff(cutoff, inter, r, params)
+        pe = pe_cutoff(cutoff, inter, r, params, r2)
         return special ? pe * inter.weight_special : pe
     end
 
@@ -774,7 +780,7 @@ end
 
     params = (ke, qij, λ, R)
 
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     return special ? pe * inter.weight_special : pe
 end
 
@@ -921,20 +927,20 @@ parameter_fields(::Type{<:CoulombReactionField}) =
     r = sqrt(r2)
     inv_r = inv(r)
 
+    rc = cutoff_dist(inter.dist_cutoff)
     if special
         # 1-4 interactions do not use the reaction field approximation
-        krf = inv(inter.dist_cutoff^3) * 0
+        krf = inv(rc^3) * 0
     else
-        krf, _ = reaction_field_constants(inter.dist_cutoff, inter.solvent_dielectric,
-                                          inter.solute_dielectric)
+        krf, _ = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
     end
 
     f = (ke * qi * qj) * (inv_r - 2 * krf * r2) * inv_r^2
 
     if special
-        return within_cutoff(f * inter.weight_special, r, inter.dist_cutoff) * dr
+        return within_cutoff(f * inter.weight_special, r, r2, inter.dist_cutoff) * dr
     else
-        return within_cutoff(f, r, inter.dist_cutoff) * dr
+        return within_cutoff(f, r, r2, inter.dist_cutoff) * dr
     end
 end
 
@@ -950,21 +956,21 @@ end
     qi, qj = charge(atom_i), charge(atom_j)
     r = sqrt(r2)
 
+    rc = cutoff_dist(inter.dist_cutoff)
     if special
         # 1-4 interactions do not use the reaction field approximation
-        krf = inv(inter.dist_cutoff^3) * 0
-        crf = inv(inter.dist_cutoff) * 0
+        krf = inv(rc^3) * 0
+        crf = inv(rc) * 0
     else
-        krf, crf = reaction_field_constants(inter.dist_cutoff, inter.solvent_dielectric,
-                                            inter.solute_dielectric)
+        krf, crf = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
     end
 
     pe = (ke * qi * qj) * (inv(r) + krf * r2 - crf)
 
     if special
-        return within_cutoff(pe * inter.weight_special, r, inter.dist_cutoff)
+        return within_cutoff(pe * inter.weight_special, r, r2, inter.dist_cutoff)
     else
-        return within_cutoff(pe, r, inter.dist_cutoff)
+        return within_cutoff(pe, r, r2, inter.dist_cutoff)
     end
 end
 
@@ -1119,17 +1125,17 @@ end
         return zero_pairwise_force(dr, force_units)
     end
 
+    rc = cutoff_dist(inter.dist_cutoff)
     if special
-        krf = inv(inter.dist_cutoff^3) * 0
+        krf = inv(rc^3) * 0
     else
-        krf, _ = reaction_field_constants(inter.dist_cutoff, inter.solvent_dielectric,
-                                          inter.solute_dielectric)
+        krf, _ = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
     end
 
     inv_r = inv(r)
     f = λ * (ke * qij) * (inv_r - 2 * krf * r2) * inv_r^2
-    return special ? within_cutoff(f * inter.weight_special, r, inter.dist_cutoff) * dr :
-                     within_cutoff(f, r, inter.dist_cutoff) * dr
+    f_cut = within_cutoff(special ? f * inter.weight_special : f, r, r2, inter.dist_cutoff)
+    return f_cut * dr
 end
 
 @inline function potential_energy(inter::CoulombReactionFieldScaled,
@@ -1157,17 +1163,17 @@ end
         return zero_pairwise_energy(dr, energy_units)
     end
 
+    rc = cutoff_dist(inter.dist_cutoff)
     if special
-        krf = inv(inter.dist_cutoff^3) * 0
-        crf = inv(inter.dist_cutoff) * 0
+        krf = inv(rc^3) * 0
+        crf = inv(rc) * 0
     else
-        krf, crf = reaction_field_constants(inter.dist_cutoff, inter.solvent_dielectric,
-                                            inter.solute_dielectric)
+        krf, crf = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
     end
 
     pe = λ * (ke * qij) * (inv(r) + krf * r2 - crf)
-    return special ? within_cutoff(pe * inter.weight_special, r, inter.dist_cutoff) :
-                     within_cutoff(pe, r, inter.dist_cutoff)
+    return special ? within_cutoff(pe * inter.weight_special, r, r2, inter.dist_cutoff) :
+                     within_cutoff(pe, r, r2, inter.dist_cutoff)
 end
 
 @doc raw"""
@@ -1308,7 +1314,7 @@ end
     if iszero_value(r)
         return zero_pairwise_force(dr, force_units)
     end
-    rc = inter.dist_cutoff
+    rc = cutoff_dist(inter.dist_cutoff)
 
     if special
         krf = inv(rc^3) * zero(T)
@@ -1319,9 +1325,9 @@ end
     if λ >= 1 && λR >= 1
         f = (ke * qij) * (inv(r) - 2 * krf * r2) * inv(r2)
         if special
-            return f * dr * inter.weight_special * (r <= rc)
+            return within_cutoff(f * inter.weight_special, r, r2, inter.dist_cutoff) * dr
         else
-            return f * dr * (r <= rc)
+            return within_cutoff(f, r, r2, inter.dist_cutoff) * dr
         end
     end
 
@@ -1330,9 +1336,9 @@ end
     f = λ * (ke * qij) * (r2^2 / (term * sqrt(cbrt(term))) - 2 * krf)
 
     if special
-        return f * dr * inter.weight_special * (r <= rc)
+        return within_cutoff(f * inter.weight_special, r, r2, inter.dist_cutoff) * dr
     else
-        return f * dr * (r <= rc)
+        return within_cutoff(f, r, r2, inter.dist_cutoff) * dr
     end
 end
 
@@ -1357,7 +1363,7 @@ end
 
     r2 = sum(abs2, dr)
     r = sqrt(r2)
-    rc = inter.dist_cutoff
+    rc = cutoff_dist(inter.dist_cutoff)
 
     if λ >= 1 && λR >= 1
         if iszero_value(r)
@@ -1372,9 +1378,9 @@ end
         end
         pe = (ke * qij) * (inv(r) + krf * r2 - crf)
         if special
-            return pe * inter.weight_special * (r <= rc)
+            return within_cutoff(pe * inter.weight_special, r, r2, inter.dist_cutoff)
         else
-            return pe * (r <= rc)
+            return within_cutoff(pe, r, r2, inter.dist_cutoff)
         end
     end
 
@@ -1396,7 +1402,7 @@ end
             rc,
             special,
         )
-        return special ? pe * inter.weight_special * (r <= rc) : pe * (r <= rc)
+        return within_cutoff(special ? pe * inter.weight_special : pe, r, r2, inter.dist_cutoff)
     end
 
     term = σ6_fac + r2^3
@@ -1404,12 +1410,12 @@ end
 
     if special
         pe = λ * (ke * qij) * inv(R_eff)
-        return pe * inter.weight_special * (r <= rc)
+        return within_cutoff(pe * inter.weight_special, r, r2, inter.dist_cutoff)
     else
         krf, _ = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
         crf_λ = inv(sqrt(cbrt(inter.α * (1 - λ*λR) * σ6 + rc^6))) + krf * rc^2
         pe = λ * (ke * qij) * (inv(R_eff) + krf * r2 - crf_λ)
-        return pe * (r <= rc)
+        return within_cutoff(pe, r, r2, inter.dist_cutoff)
     end
 end
 
@@ -1544,7 +1550,7 @@ end
         return zero_pairwise_force(dr, force_units)
     end
 
-    rc = inter.dist_cutoff
+    rc = cutoff_dist(inter.dist_cutoff)
 
     if special
         krf = inv(rc^3) * zero(T)
@@ -1555,9 +1561,9 @@ end
     if λ >= 1 && λR >= 1
         f = (ke * qij) * (inv(r) - 2 * krf * r2) * inv(r2)
         if special
-            return f * dr * inter.weight_special * (r <= rc)
+            return within_cutoff(f * inter.weight_special, r, r2, inter.dist_cutoff) * dr
         else
-            return f * dr * (r <= rc)
+            return within_cutoff(f, r, r2, inter.dist_cutoff) * dr
         end
     end
 
@@ -1569,9 +1575,9 @@ end
     end
 
     if special
-        return f * dr * inter.weight_special * (r <= rc)
+        return within_cutoff(f * inter.weight_special, r, r2, inter.dist_cutoff) * dr
     else
-        return f * dr * (r <= rc)
+        return within_cutoff(f, r, r2, inter.dist_cutoff) * dr
     end
 end
 
@@ -1596,7 +1602,7 @@ end
 
     r2 = sum(abs2, dr)
     r = sqrt(r2)
-    rc = inter.dist_cutoff
+    rc = cutoff_dist(inter.dist_cutoff)
 
     if special
         krf = inv(rc^3) * zero(T)
@@ -1611,9 +1617,9 @@ end
         end
         pe = (ke * qij) * (inv(r) + krf * r2 - crf)
         if special
-            return pe * inter.weight_special * (r <= rc)
+            return within_cutoff(pe * inter.weight_special, r, r2, inter.dist_cutoff)
         else
-            return pe * (r <= rc)
+            return within_cutoff(pe, r, r2, inter.dist_cutoff)
         end
     end
 
@@ -1638,9 +1644,9 @@ end
     end
 
     if special
-        return pe * inter.weight_special * (r <= rc)
+        return within_cutoff(pe * inter.weight_special, r, r2, inter.dist_cutoff)
     else
-        return pe * (r <= rc)
+        return within_cutoff(pe, r, r2, inter.dist_cutoff)
     end
 end
 
@@ -1987,7 +1993,7 @@ const two_over_sqrt_π = 1.1283791670955126
     αr = α_ewald * r
     exp_mαr2 = fast_exp(-αr^2)
     erfc_αr = calc_erfc(αr, exp_mαr2, uses_approximate_erfc(inter))
-    f = within_cutoff(ke * qi * qj * inv_r^3, r, inter.dist_cutoff)
+    f = within_cutoff(ke * qi * qj * inv_r^3, r, r2, inter.dist_cutoff)
     # Special interactions are excluded from the reciprocal calculation so have a standard
     #   interaction.
     screening = erfc_αr + T(two_over_sqrt_π) * αr * exp_mαr2
@@ -2006,7 +2012,7 @@ end
     qi, qj = charge(atom_i), charge(atom_j)
     r = sqrt(r2)
     inv_r = inv(r)
-    pe = within_cutoff(ke * qi * qj * inv_r, r, inter.dist_cutoff)
+    pe = within_cutoff(ke * qi * qj * inv_r, r, r2, inter.dist_cutoff)
     if special
         return pe * inter.weight_special
     else
@@ -2132,7 +2138,7 @@ end
     end
 
     inv_r = inv(r)
-    f = within_cutoff(ke * qq * inv_r^3, r, inter.dist_cutoff)
+    f = within_cutoff(ke * qq * inv_r^3, r, r2, inter.dist_cutoff)
     if special
         return (f * inter.weight_special) * dr
     else
@@ -2164,7 +2170,7 @@ end
     end
 
     inv_r = inv(r)
-    pe = within_cutoff(ke * qq * inv_r, r, inter.dist_cutoff)
+    pe = within_cutoff(ke * qq * inv_r, r, r2, inter.dist_cutoff)
     if special
         return pe * inter.weight_special
     else
@@ -2348,7 +2354,8 @@ end
         return zero_pairwise_force(dr, force_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         return zero_pairwise_force(dr, force_units)
     end
@@ -2363,12 +2370,14 @@ end
     end
 
     if special
-        return radial_force_vector(f_soft, r, dr, force_units) * inter.weight_special * (r <= inter.dist_cutoff)
+        f_cut = within_cutoff(f_soft * inter.weight_special, r, r2, inter.dist_cutoff)
+        return radial_force_vector(f_cut, r, dr, force_units)
     end
 
     erfc_αr, force_screen = softcore_ewald_screen(inter, r)
     f = (f_soft * erfc_αr) + (pe_soft * force_screen)
-    return radial_force_vector(f, r, dr, force_units) * (r <= inter.dist_cutoff)
+    f_cut = within_cutoff(f, r, r2, inter.dist_cutoff)
+    return radial_force_vector(f_cut, r, dr, force_units)
 end
 
 @inline function potential_energy(inter::CoulombSoftCoreBeutlerEwald,
@@ -2390,7 +2399,8 @@ end
         return zero_pairwise_energy(dr, energy_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         if λ >= 1 && λR >= 1
             pe_soft = zero_pairwise_energy(dr, energy_units)
@@ -2413,11 +2423,11 @@ end
     end
 
     if special
-        return pe_soft * inter.weight_special * (r <= inter.dist_cutoff)
+        return within_cutoff(pe_soft * inter.weight_special, r, r2, inter.dist_cutoff)
     end
 
     erfc_αr, _ = softcore_ewald_screen(inter, r)
-    return pe_soft * erfc_αr * (r <= inter.dist_cutoff)
+    return within_cutoff(pe_soft * erfc_αr, r, r2, inter.dist_cutoff)
 end
 
 @doc raw"""
@@ -2567,7 +2577,8 @@ end
         return zero_pairwise_force(dr, force_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         return zero_pairwise_force(dr, force_units)
     end
@@ -2588,12 +2599,14 @@ end
     end
 
     if special
-        return radial_force_vector(f_soft, r, dr, force_units) * inter.weight_special * (r <= inter.dist_cutoff)
+        f_cut = within_cutoff(f_soft * inter.weight_special, r, r2, inter.dist_cutoff)
+        return radial_force_vector(f_cut, r, dr, force_units)
     end
 
     erfc_αr, force_screen = softcore_ewald_screen(inter, r)
     f = (f_soft * erfc_αr) + (pe_soft * force_screen)
-    return radial_force_vector(f, r, dr, force_units) * (r <= inter.dist_cutoff)
+    f_cut = within_cutoff(f, r, r2, inter.dist_cutoff)
+    return radial_force_vector(f_cut, r, dr, force_units)
 end
 
 @inline function potential_energy(inter::CoulombSoftCoreGapsysEwald,
@@ -2617,7 +2630,8 @@ end
         return zero_pairwise_energy(dr, energy_units)
     end
 
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     if iszero_value(r)
         if λ >= 1 && λR >= 1
             pe_soft = zero_pairwise_energy(dr, energy_units)
@@ -2645,11 +2659,11 @@ end
     end
 
     if special
-        return pe_soft * inter.weight_special * (r <= inter.dist_cutoff)
+        return within_cutoff(pe_soft * inter.weight_special, r, r2, inter.dist_cutoff)
     end
 
     erfc_αr, _ = softcore_ewald_screen(inter, r)
-    return pe_soft * erfc_αr * (r <= inter.dist_cutoff)
+    return within_cutoff(pe_soft * erfc_αr, r, r2, inter.dist_cutoff)
 end
 
 @doc raw"""
@@ -2720,7 +2734,7 @@ parameter_fields(::Type{<:Yukawa}) =
     kappa = inter.kappa
     params = (coulomb_const, qi, qj, kappa)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     fdr = (f * inv_r) * dr
     if special
         return fdr * inter.weight_special
@@ -2740,13 +2754,14 @@ end
                                   energy_units=u"kJ * mol^-1",
                                   special::Bool=false,
                                   args...)
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     cutoff = inter.cutoff
     coulomb_const = inter.coulomb_const
     qi, qj = charge(atom_i), charge(atom_j)
     params = (coulomb_const, qi, qj, inter.kappa)
 
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     if special
         return pe * inter.weight_special
     else

@@ -1185,9 +1185,10 @@ function Molly.force(inter::MyPairwiseInter,
                      velocity_j,
                      step_n,
                      args...)
-    r = norm(vec_ij)
+    r2 = sum(abs2, vec_ij)
+    r = sqrt(r2)
     params = (inter.param,)
-    f = Molly.force_cutoff(inter.cutoff, inter, r, params)
+    f = Molly.force_cutoff(inter.cutoff, inter, r, params, r2)
     # Multiply the force magnitude by the normalised vector between the atoms
     fdr = f * vec_ij / r
     return fdr
@@ -1220,6 +1221,8 @@ If you need a different version of the function on GPU, you can define [`Molly.f
 The returned values should have the float type of the system.
 Virial computation is done automatically when required using the force function.
 The force function should not have side effects like updating atom properties to avoid race conditions; use a general interaction if you need this.
+With [`GPUNeighborFinder`](@ref) the force function is also called for some excluded pairs and pairs beyond the cutoff, whose result is discarded, so it should not throw an error for any pair.
+If the force is zero beyond the cutoff, as it is when `force_cutoff` is used with `r2` as above, you can define `Molly.applies_cutoff(::MyPairwiseInter) = true` to allow the tiled kernels to leave out their own cutoff test (see [`Molly.applies_cutoff`](@ref)).
 
 The argument `special` is a `Bool` determining whether the atom pair interaction should be treated as special.
 This is specified during neighbor finder construction.
@@ -1253,9 +1256,10 @@ function Molly.potential_energy(inter::MyPairwiseInter,
                                 velocity_j,
                                 step_n,
                                 args...)
-    r = norm(vec_ij)
+    r2 = sum(abs2, vec_ij)
+    r = sqrt(r2)
     params = (inter.param,)
-    return Molly.pe_cutoff(inter.cutoff, inter, r, params)
+    return Molly.pe_cutoff(inter.cutoff, inter, r, params, r2)
 end
 
 function Molly.pairwise_pe(::MyPairwiseInter, r, params)

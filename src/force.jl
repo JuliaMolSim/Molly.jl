@@ -802,7 +802,7 @@ function init_buffers_gpu(sys::System{D, <:Any, T, TH}, n_threads,
 
     coords_reordered = (tiled ? zero(sys.coords) : similar(sys.coords, 0))
     velocities_reordered = (tiled ? zero(sys.velocities) : similar(sys.velocities, 0))
-    atoms_reordered = (tiled ? copy(sys.atoms) : similar(sys.atoms, 0))
+    atoms_reordered = (tiled ? tile_atoms(sys) : similar(sys.atoms, 0))
 
     if !for_pe && tiled
         sys.neighbor_finder.initialized = false

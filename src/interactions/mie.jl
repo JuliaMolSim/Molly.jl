@@ -91,7 +91,7 @@ parameter_fields(::Type{<:Mie}) = ((:weight_special, "weight_14"),)
     const_mn = inter.mn_fac * ϵ
     params = (m, n, σ, const_mn)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(cutoff, inter, r, params, r2)
     fdr = (f * inv_r) * dr
     if special
         return fdr * inter.weight_special
@@ -120,13 +120,14 @@ end
     ϵ = ϵ_mixing(inter.ϵ_mixing, atom_i, atom_j, special)
 
     cutoff = inter.cutoff
-    r = sqrt(sum(abs2, dr))
+    r2 = sum(abs2, dr)
+    r = sqrt(r2)
     m = inter.m
     n = inter.n
     const_mn = inter.mn_fac * ϵ
     params = (m, n, σ, const_mn)
 
-    pe = pe_cutoff(cutoff, inter, r, params)
+    pe = pe_cutoff(cutoff, inter, r, params, r2)
     if special
         return pe * inter.weight_special
     else

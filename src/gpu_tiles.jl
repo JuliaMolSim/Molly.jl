@@ -491,6 +491,24 @@ function kernel_pair_cutoff_2(sys, pairwise_inters)
     return min(inter_cutoff_2, nf_cutoff_2)
 end
 
+# Whether every interaction is zero beyond `r_cut2` by itself, see `applies_cutoff`, so
+#   that `force_kernel!` does not have to apply the cutoff in tiles without exceptions
+function interactions_cut_off(pairwise_inters, r_cut2)
+    all(applies_cutoff, values(pairwise_inters)) || return false
+    inter_cutoff_2 = max_zero_beyond(pairwise_inters)
+    return !isnothing(inter_cutoff_2) && inter_cutoff_2 <= r_cut2
+end
+
+# Whether the tiled kernels apply the cutoff once to the sum over several interactions,
+#   which saves instructions. All of them have to reach `r_cut2`.
+function kernel_cuts_off(pairwise_inters, r_cut2)
+    length(pairwise_inters) > 1 || return false
+    return all(values(pairwise_inters)) do inter
+        inter_cutoff_2 = pairwise_zero_beyond(inter)
+        !isnothing(inter_cutoff_2) && inter_cutoff_2 >= r_cut2
+    end
+end
+
 ## Scratch memory
 
 #=
@@ -1523,6 +1541,98 @@ function launch_energy_kernel!(pe_vec_nounits, buffers, sys, pairwise_inters, r_
 end
 
 #=
+The pairwise interactions as the tiled kernels evaluate them, which give the same results with
+less work per pair: cutoffs store their square (`TileCutoff`), Lennard-Jones shortcuts are
+dropped, and Lennard-Jones atoms are stored partly mixed (`TileLJAtom`).
+The work-items of a segment wait for each other, so a shortcut that only skips the work of
+some pairs saves no time in a tile, and its test and branch cost instructions. An
+interaction can drop such a shortcut here, see `tile_lj_shortcut`.
+With `kernel_cuts` as `Val(true)` the interactions leave the cutoff to the kernel, see
+`kernel_cuts_off`.
+=#
+tile_interaction(inter, kernel_cuts=Val(false)) = inter
+
+# These store the squared cutoff for the r^2 check, see `TileCutoff`
+const CutoffInteraction = Union{Buckingham, DoubleExponential, DoubleExponentialSoftCore,
+            LennardJonesScaled, LennardJonesSoftCoreBeutler, LennardJonesSoftCoreGapsys,
+            AshbaughHatch, Coulomb, CoulombScaled, CoulombSoftCoreBeutler,
+            CoulombSoftCoreGapsys, Yukawa, Gravity}
+# These also drop `LJZeroShortcut` and can use `TileLJAtom`s
+const LJInteraction = Union{LennardJones, SoftSphere, Mie}
+const EwaldInteraction = Union{CoulombEwald, CoulombEwaldScaled, CoulombSoftCoreBeutlerEwald,
+                               CoulombSoftCoreGapsysEwald}
+
+applies_cutoff(::Union{CutoffInteraction, LJInteraction, AbstractReactionField,
+                       EwaldInteraction}) = true
+
+function tile_interaction(inter::CutoffInteraction, kernel_cuts=Val(false))
+    return replace_fields(inter, (cutoff=tile_cutoff(inter.cutoff, kernel_cuts),))
+end
+
+function tile_interaction(inter::LJInteraction, kernel_cuts=Val(false))
+    shortcut, ϵ_mixing = tile_lj_shortcut(inter.shortcut, inter.σ_mixing, inter.ϵ_mixing)
+    return replace_fields(inter, (cutoff=tile_cutoff(inter.cutoff, kernel_cuts),
+                                  shortcut=shortcut, ϵ_mixing=ϵ_mixing))
+end
+
+function tile_interaction(inter::AbstractReactionField, kernel_cuts=Val(false))
+    dist_cutoff = tile_cutoff(DistanceCutoff(inter.dist_cutoff), kernel_cuts)
+    return replace_fields(inter, (dist_cutoff=dist_cutoff,))
+end
+
+function tile_interaction(inter::EwaldInteraction, kernel_cuts=Val(false))
+    dist_cutoff = tile_cutoff(DistanceCutoff(inter.dist_cutoff), kernel_cuts)
+    return replace_fields(inter, (dist_cutoff=dist_cutoff,), Val(uses_approximate_erfc(inter)))
+end
+
+# `inter` with the given fields replaced. `args` follow the fields in the constructor.
+function replace_fields(inter::T, new_fields::NamedTuple, args...) where T
+    fields = NamedTuple{fieldnames(T)}(ntuple(i -> getfield(inter, i), Val(fieldcount(T))))
+    return Base.typename(T).wrapper(merge(fields, new_fields)..., args...)
+end
+
+# The type of the reordered atoms: `TileLJAtom` if all interactions can read it, and one does
+tile_atom_type(inters, A) = A
+function tile_atom_type(inters, A::Type{<:Atom{<:Any, <:Any, <:Any, <:Number, <:Number}})
+    any(reads_σϵ, inters) || return A
+    for S in (LorentzMixing, GeometricMixing)
+        all(inter -> reads_tile_atoms(inter, S), inters) && return TileLJAtom{S}
+    end
+    return A
+end
+
+function reads_σϵ(inter)
+    fields = required_atom_fields(inter)
+    return isnothing(fields) || :σ in fields || :ϵ in fields
+end
+
+# Whether an interaction gives the same result with `TileLJAtom`s for the σ mixing `S`
+reads_tile_atoms(inter, S) = !reads_σϵ(inter)
+function reads_tile_atoms(inter::LJInteraction, S)
+    return inter.shortcut isa LJZeroShortcut && inter.σ_mixing isa S &&
+           inter.ϵ_mixing isa GeometricMixing
+end
+
+# The array for the reordered atoms
+tile_atoms(sys) = tile_atoms(tile_atom_type(values(sys.pairwise_inters), eltype(sys.atoms)),
+                             sys.atoms)
+tile_atoms(::Type{A}, atoms) where A = map(atom -> tile_atom(A, atom), atoms)
+
+# The interactions for reordered atoms of the given type. Other interactions than those of the
+#   system can be given, which have to fit the atoms.
+function tile_interactions(inters, A, kernel_cuts=Val(false))
+    return map(inter -> tile_interaction(inter, kernel_cuts), inters)
+end
+function tile_interactions(inters, ::Type{<:TileLJAtom{S}}, kernel_cuts=Val(false)) where S
+    if !all(inter -> reads_tile_atoms(inter, S), inters)
+        throw(ArgumentError("the pairwise interactions given do not read σ and ϵ in the same " *
+                            "way as those of the system, use " *
+                            "System(sys; pairwise_inters=...) to change the interactions"))
+    end
+    return map(inter -> tile_interaction(inter, kernel_cuts), inters)
+end
+
+#=
 Launch `force_kernel!` with `block_y` tiles per work-group, or fewer if the backend or the
 compiled kernel does not allow that many, see `tiles_per_group` and `clamp_block_y`.
 `inner` is `nothing` or the inner masks of the dynamic pruning, see `inner_kernel_args`.
@@ -1551,11 +1661,15 @@ function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:
                              ::Val{r_cut2}) where {D, T, TH, needs_vir, block_y, W, paired,
                                                    uses_vel, r_cut2}
     N = length(sys.coords)
+    kernel_cuts = kernel_cuts_off(pairwise_inters, r_cut2)
+    inters_cut_off = !kernel_cuts && interactions_cut_off(pairwise_inters, r_cut2)
     args = (buffers.fs_mat_reordered, buffers.virial_slots, buffers.coords_reordered,
             buffers.velocities_reordered, buffers.atoms_reordered, Val(N), Val(r_cut2),
-            Val(sys.force_units), pairwise_inters, tile_boundary(sys), step_n,
-            tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T), Val(TH),
-            Val(D), Val(block_y), Val(W), Val(paired), Val(uses_vel),
+            Val(inters_cut_off), Val(sys.force_units),
+            tile_interactions(pairwise_inters, eltype(buffers.atoms_reordered),
+                              Val(kernel_cuts)), tile_boundary(sys),
+            step_n, tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T),
+            Val(TH), Val(D), Val(block_y), Val(W), Val(paired), Val(uses_vel),
             buffers.interacting_tiles_i,
             buffers.interacting_tiles_j, buffers.interacting_tiles_type,
             buffers.interacting_tiles_diag, Int32(buffers.num_pairs),
@@ -1598,8 +1712,9 @@ function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
     N = length(sys.coords)
     args = (pe_vec_nounits, buffers.coords_reordered, buffers.velocities_reordered,
             buffers.atoms_reordered, Val(N), Val(r_cut2), Val(sys.energy_units),
-            pairwise_inters, tile_boundary(sys), step_n,
-            tile_exceptions(buffers, sys.neighbor_finder), Val(T), Val(TH), Val(D),
+            tile_interactions(pairwise_inters, eltype(buffers.atoms_reordered),
+                              Val(kernel_cuts_off(pairwise_inters, r_cut2))), tile_boundary(sys),
+            step_n, tile_exceptions(buffers, sys.neighbor_finder), Val(T), Val(TH), Val(D),
             Val(block_y), Val(W), Val(paired), Val(uses_vel), buffers.interacting_tiles_i,
             buffers.interacting_tiles_j, buffers.interacting_tiles_type,
             buffers.interacting_tiles_diag, Int32(buffers.num_pairs),
@@ -2166,13 +2281,14 @@ end
 
 @kernel inbounds=true function reorder_system_kernel!(coords_reordered, velocities_reordered,
                         atoms_reordered, @Const(coords), @Const(velocities), @Const(atoms),
-                        @Const(seq), boundary, ::Val{reorder_atoms}) where reorder_atoms
+                        @Const(seq), boundary,
+                        ::Val{reorder_atoms}) where reorder_atoms
     i = @index(Global, Linear)
     original_i = seq[i]
     coords_reordered[i] = reordered_coord(coords[original_i], boundary)
     velocities_reordered[i] = velocities[original_i]
     if reorder_atoms
-        atoms_reordered[i] = atoms[original_i]
+        atoms_reordered[i] = tile_atom(eltype(atoms_reordered), atoms[original_i])
     end
 end
 
@@ -2746,11 +2862,12 @@ the inner mask bits of its iterations.
                         fj, sh_stage, sh_vel, diag_mask, eligible_bitmask, special_bitmask,
                         ::Val{has_exceptions}, lane, segment, coords_i, coords_i_image,
                         atoms_i, vel_i, ::Type{A}, shuf_syms, ::Val{uses_vel}, inters_tuple,
-                        boundary, step_n, ::Val{r_cut2}, r_inner2, ::Val{force_units},
-                        ::Val{needs_vir}, ::Val{D}, ::Type{T},
+                        boundary, step_n, ::Val{r_cut2}, ::Val{inters_cut_off}, r_inner2,
+                        ::Val{force_units}, ::Val{needs_vir}, ::Val{D}, ::Type{T},
                         ::Val{W}, half,
                         ::Val{paired}) where {refresh_inner, has_exceptions, single_image, A,
-                                         uses_vel, r_cut2, force_units, needs_vir, D, T, W,paired}
+                                         uses_vel, r_cut2, inters_cut_off, force_units,
+                                         needs_vir, D, T, W, paired}
     a = Int32(1)
     w = Int32(TILE_WIDTH)
     inner_mask = UInt32(0)
@@ -2792,12 +2909,15 @@ the inner mask bits of its iterations.
         end
 
         if tile_evaluates_pairs(condition, Val(W), Val(paired))
-            f = condition ? sum_pairwise_forces_gpu(
-                inters_tuple, dr, atoms_i, atoms_j, Val(force_units),
-                special, coords_i, coords_j, boundary, vel_i, vel_j, step_n
-            ) : zero_pairwise_force(dr, force_units)
-
+            # Skipping single pairs saves no time. The `ifelse` zeroes pairs past the cutoff
+            #   or excluded (can be NaN), and is left out if possible to save instructions.
+            f = sum_pairwise_forces_gpu(inters_tuple, dr, atoms_i, atoms_j,
+                                        Val(force_units), special, coords_i, coords_j,
+                                        boundary, vel_i, vel_j, step_n)
             fi = stripped_force(f, Val(D), T)
+            if has_exceptions || paired || !inters_cut_off
+                fi = ifelse(condition, fi, zero(fi))
+            end
             force_i += fi
             # The lane `m` lanes before this one evaluated the pair with the j atom of this
             #   lane
@@ -3015,6 +3135,7 @@ function force_kernel!(
     atoms_var::AbstractArray{A},
     ::Val{N},
     ::Val{r_cut2},
+    ::Val{inters_cut_off},
     ::Val{force_units},
     inters_tuple,
     boundary,
@@ -3030,8 +3151,9 @@ function force_kernel!(
     ::Val{uses_vel},
     interacting_tiles_i, interacting_tiles_j, interacting_tiles_type,
     interacting_tiles_diag, num_pairs,
-    interacting_tiles_overflow, inner) where {N, r_cut2, A, force_units, needs_vir, T, TH, D,
-                                              block_y, W, paired, uses_vel}
+    interacting_tiles_overflow, inner) where {N, r_cut2, inters_cut_off, A, force_units,
+                                              needs_vir, T, TH, D, block_y, W, paired,
+                                              uses_vel}
 
     a = Int32(1)
     w = Int32(TILE_WIDTH)
@@ -3163,8 +3285,8 @@ function force_kernel!(
                         force_i, vir, fj, sh_stage, sh_vel, diag_mask, UInt32(0), UInt32(0),
                         Val(false), lane, segment, coords_i, coords_i_image, atoms_i, vel_i,
                         A, shuf_syms, Val(uses_vel), inters_tuple, boundary, step_n,
-                        Val(r_cut2), r_inner2, Val(force_units), Val(needs_vir), Val(D), T,
-                        Val(W), half, Val(paired))
+                        Val(r_cut2), Val(inters_cut_off), r_inner2, Val(force_units),
+                        Val(needs_vir), Val(D), T, Val(W), half, Val(paired))
         else # EXCLUDED
             eligible_bitmask, special_bitmask = tile_exception_masks(tile_exceptions, i, j,
                                                         lane, n_blocks, r, Val(N))
@@ -3172,8 +3294,8 @@ function force_kernel!(
                         force_i, vir, fj, sh_stage, sh_vel, diag_mask, eligible_bitmask,
                         special_bitmask, Val(true), lane, segment, coords_i, coords_i_image,
                         atoms_i, vel_i, A, shuf_syms, Val(uses_vel), inters_tuple, boundary,
-                        step_n, Val(r_cut2), r_inner2, Val(force_units), Val(needs_vir),
-                        Val(D), T, Val(W), half, Val(paired))
+                        step_n, Val(r_cut2), Val(inters_cut_off), r_inner2, Val(force_units),
+                        Val(needs_vir), Val(D), T, Val(W), half, Val(paired))
         end
         # With `paired` the segments combine these at the end
         if !paired
