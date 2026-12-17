@@ -2966,12 +2966,13 @@ function find_neighbors(sys::System{<:Any, AT},
     eligible, special = kernel_matrix(nf.eligible), kernel_matrix(nf.special)
 
     @maybe_threads (n_threads > 1) for chunk_i in 1:n_threads
+        nl = nl_threads[chunk_i]
         for i in chunk_i:n_threads:length(sys)
             ci = ustrip.(sys.coords[i])
-            idxs = inrange(btree, ci, dist_cutoff, true)
-            for j in idxs
+            # Calls the function for each point in range, in no particular order
+            inrange(btree, ci, dist_cutoff) do j, _
                 if i > j && pair_value(eligible, j, i)
-                    push!(nl_threads[chunk_i], (Int32(i), Int32(j), pair_value(special, j, i)))
+                    push!(nl, (Int32(i), Int32(j), pair_value(special, j, i)))
                 end
             end
         end
