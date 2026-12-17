@@ -377,6 +377,56 @@ end
     end
 end
 
+@testset "Side streams of tasks on the GPU" begin
+    # Each task that calculates forces on the GPU uses a side stream, see `run_side_work!`,
+    #   and the streams of tasks that have finished are used again rather than piling up
+    for (AT, ext_name) in ((CuArray, :MollyCUDAExt), (ROCArray, :MollyAMDGPUExt))
+        AT in array_list || continue
+        ext = Base.get_extension(Molly, ext_name)
+        n_atoms = 100
+        T = Float64
+        boundary = CubicBoundary(T(3.0))
+        atoms = [Atom(index=i, mass=T(1.0), charge=T(0.0), σ=T(0.3), ϵ=T(1.0), λ=T(1.0))
+                 for i in 1:n_atoms]
+        coords = place_atoms(n_atoms, boundary; min_dist=T(0.25), rng=Xoshiro(10))
+        bonds = InteractionList2Atoms(AT(Int32.(1:2:20)), AT(Int32.(2:2:20)),
+                                      AT([HarmonicBond(T(100.0), T(0.2)) for _ in 1:10]))
+        make_sys(grad_safe) = System(
+            atoms=AT(atoms),
+            coords=AT(coords),
+            boundary=boundary,
+            pairwise_inters=(LennardJones(cutoff=DistanceCutoff(T(1.0))),),
+            specific_inter_lists=(bonds,),
+            general_inters=(ConstantForceInter(SVector(T(1.0), T(2.0), T(3.0)), true),),
+            neighbor_finder=GPUNeighborFinder(n_atoms=n_atoms, dist_cutoff=T(1.2),
+                                              array_type=AT),
+            force_units=NoUnits,
+            energy_units=NoUnits,
+            grad_safe=grad_safe,
+        )
+        fs_serial = from_device(forces(make_sys(true)))
+        n_at_once, n_rounds = 4, 16
+        systems = [make_sys(false) for _ in 1:n_at_once]
+        streams = Base.IdSet{Any}()
+        all_match = true
+        results_lock = ReentrantLock()
+        for _ in 1:n_rounds
+            @sync for sys in systems
+                Threads.@spawn begin
+                    fs = from_device(forces(sys))
+                    stream = ext.side_stream().stream
+                    @lock results_lock begin
+                        push!(streams, stream)
+                        all_match &= fs ≈ fs_serial
+                    end
+                end
+            end
+        end
+        @test all_match
+        @test length(streams) <= n_at_once
+    end
+end
+
 @testset "Hilbert curve" begin
     # The order of the atoms of GPUNeighborFinder along the Hilbert curve, see
     #   `sort_reorder_seq!`.

@@ -59,7 +59,13 @@ The stream for the work launched by `Molly.run_side_work!`, with the events that
 with the stream of the task. It has the highest priority, so that the blocks of its kernels
 are run as soon as there is room on a multiprocessor rather than after the blocks of the
 pairwise force kernel launched before them, which would leave little time to run at once.
-Kept per task and device, as each task has its own stream.
+Kept per task and context, as each task has its own stream.
+It comes from the pool of CUDA.jl, which hands the stream of a task that has finished to the
+next task that needs one. A stream holds about half a MiB of device memory outside the memory
+pool until the garbage collector has collected it, so code that calculates forces in many
+short tasks would otherwise pile up streams until the device runs out of memory. A task that
+uses a stream with the highest priority itself gets that stream, in which case the side work
+is run in order with the rest.
 =#
 struct SideStream
     stream::CuStream
@@ -68,10 +74,12 @@ struct SideStream
 end
 
 function side_stream()
-    key = (:molly_side_stream, CUDA.device())
+    key = (:molly_side_stream, CUDA.context())
     return get!(task_local_storage(), key) do
-        SideStream(CuStream(; priority=last(CUDA.priority_range())),
-                   CuEvent(CUDA.EVENT_DISABLE_TIMING), CuEvent(CUDA.EVENT_DISABLE_TIMING))
+        stream = CUDACore.create_stream(CUDACore.task_local_state!();
+                                        priority=last(CUDA.priority_range()))
+        SideStream(stream, CuEvent(CUDA.EVENT_DISABLE_TIMING),
+                   CuEvent(CUDA.EVENT_DISABLE_TIMING))
     end::SideStream
 end
 

@@ -143,6 +143,11 @@ with the stream of the task, as on CUDA. It has high priority, so that the work-
 its kernels are run as soon as there is room on a compute unit rather than after the
 work-groups of the pairwise force kernel launched before them.
 Kept per task and device, as each task has its own stream.
+It comes from the pool of AMDGPU.jl, which hands the stream of a task that has finished to
+the next task that needs one. Creating a stream takes milliseconds and pins host memory until
+the garbage collector has collected it, so code that calculates forces in many short tasks
+would otherwise pile up streams. A task that uses a high priority stream itself gets that
+stream, in which case the side work is run in order with the rest.
 =#
 struct SideStream
     stream::HIP.HIPStream
@@ -153,7 +158,7 @@ end
 function side_stream()
     key = (:molly_side_stream, AMDGPU.device_id())
     return get!(task_local_storage(), key) do
-        stream = HIP.HIPStream(:high)
+        stream = HIP.task_stream(:high)
         SideStream(stream, HIP.HIPEvent(stream; do_record=false),
                    HIP.HIPEvent(stream; do_record=false))
     end::SideStream
