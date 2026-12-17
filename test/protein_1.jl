@@ -791,6 +791,24 @@ end
     end
 end
 
+@testset "Amber improper atom order" begin
+    # The CE2 impropers of PHE and TYR have two peripheral atoms of the same type, which are
+    #   ordered by their template indices, so every residue should give the same order
+    ff = MolecularForceField(joinpath(ff_dir, "ff99SBildn.xml"))
+    sys = System(joinpath(data_dir, "openmm_refs", "bpti.pdb"), ff)
+    imps = only(filter(il -> il isa InteractionList4Atoms && !first(il.inters).proper,
+                       sys.specific_inter_lists))
+    names_ce2 = Tuple{String, String, String, String}[]
+    for (i, j, k, l) in zip(imps.is, imps.js, imps.ks, imps.ls)
+        names = Tuple(sys.atoms_data[n].atom_name for n in (i, j, k, l))
+        if sort(collect(names)) == ["CD2", "CE2", "CZ", "HE2"]
+            push!(names_ce2, names)
+        end
+    end
+    @test length(names_ce2) == 8
+    @test all(==(("CZ", "CD2", "CE2", "HE2")), names_ce2)
+end
+
 @testset "a99SB-disp protein comparison" begin
     FT = Float64
     AT = Array

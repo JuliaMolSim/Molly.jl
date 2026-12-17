@@ -361,18 +361,10 @@ end
 function resolve_improper_torsion(ff::MolecularForceField, t1::AbstractString, t2::AbstractString,
                                   t3::AbstractString, t4::AbstractString, indexes, atom_type_of,
                                   resnum_of, template_id_of, element_of)
-    # Resolver scans all 6 permutations internally and caches the winner
-    p = find_improper_match(t1, t2, t3, t4, indexes, atom_type_of, resnum_of, template_id_of,
-                            element_of; resolver=ff.torsion_resolver,
-                            type_to_class=ff.type_to_class, atom_types=ff.atom_types)
-    if isnothing(p)
-        return nothing
-    end
-
-    # Recover matched permutation from cache to return the oriented key
-    ic = ff.torsion_resolver.improper_cache
-    cache_hit = get(ic, (t1, t2, t3, t4), :miss)
-    return cache_hit
+    # Resolver scans all 6 permutations internally
+    return find_improper_match(t1, t2, t3, t4, indexes, atom_type_of, resnum_of, template_id_of,
+                               element_of; resolver=ff.torsion_resolver,
+                               type_to_class=ff.type_to_class, atom_types=ff.atom_types)
 end
 
 function resolve_cmap(ff::MolecularForceField, t1::AbstractString, t2::AbstractString,
@@ -1036,142 +1028,53 @@ function System(coord_file::AbstractString,
     end
     add_virtual_site_pairs!(excluded_pairs, special_pairs, virtual_sites, n_atoms)
 
-    # Impropers (Amber ordering)
+    # Impropers (Amber ordering) and custom impropers
     for (c, j, k, l) in top_impropers
         t1, t2, t3, t4 = atom_type_of[c], atom_type_of[j], atom_type_of[k], atom_type_of[l]
 
-        # See if signature is already in cache
-        ic = force_field.torsion_resolver.improper_cache
-        hit = get(ic, (t1, t2, t3, t4), :miss)
-        if hit == nothing
-            # Previously checked, and doesn't appear in the database
-            continue
-        elseif hit != :miss
-            # Signature was cached
-            # Collect permutation and parameters
-            perm, ridx = hit
-            r = force_field.torsion_resolver.rules[ridx]
-            tt = force_field.torsion_resolver.rules[ridx].params
-            isnothing(tt) && continue
-            tt isa HarmonicTorsionType && continue
+        match = resolve_improper_torsion(force_field, t1, t2, t3, t4, (c, j, k, l),
+                                         atom_type_of, resnum_of, template_id_of, element_of)
+        isnothing(match) && continue
+        perm, ridx = match
+        r = force_field.torsion_resolver.rules[ridx]
+        tt = r.params
 
-            # Reorder indices based on how atoms were permuted
-            src_atoms = (c, j, k, l)
-            j = src_atoms[perm[2]]
-            k = src_atoms[perm[3]]
-            l = src_atoms[perm[4]]
-            src = (t1, t2, t3, t4)
-            types = (src[perm[1]], src[perm[2]], src[perm[3]], src[perm[4]])
-        end
+        # Reorder indices based on how atoms were permuted
+        src_atoms = (c, j, k, l)
+        j = src_atoms[perm[2]]
+        k = src_atoms[perm[3]]
+        l = src_atoms[perm[4]]
+        src = (t1, t2, t3, t4)
+        types = (src[perm[1]], src[perm[2]], src[perm[3]], src[perm[4]])
 
-        if hit == :miss
-            # Signature was not found
-            # Resolve improper params and oriented key (central first)
-            hit = resolve_improper_torsion(force_field, t1, t2, t3, t4, (c,j,k,l),
-                             atom_type_of, resnum_of, template_id_of, element_of)
-            if hit == nothing
-                continue
-            elseif hit == :miss
-                error("Can't match torsion, but something wrong in implementation")
-            end
-            perm, ridx = hit
-            r = force_field.torsion_resolver.rules[ridx]
-            tt = force_field.torsion_resolver.rules[ridx].params
-            isnothing(tt) && continue
-            tt isa HarmonicTorsionType && continue
-
-            # Reorder indices based on how atoms were permuted
-            src_atoms = (c, j, k, l)
-            j = src_atoms[perm[2]]
-            k = src_atoms[perm[3]]
-            l = src_atoms[perm[4]]
-            src = (t1, t2, t3, t4)
-            types = (src[perm[1]], src[perm[2]], src[perm[3]], src[perm[4]])
-        end
-        if hit != :miss
-            if r.ordering=="smirnoff"
-                a1, a2, a3, a4 = c, j, k, l
-                for (x1, x2, x3, x4) in ((a1,a2,a3,a4),
-                                        (a1,a3,a4,a2),
-                                        (a1,a4,a2,a3))
-                    push!(imps_il.is, x1)
-                    push!(imps_il.js, x2)
-                    push!(imps_il.ks, x3)
-                    push!(imps_il.ls, x4)
-                    push!(imps_il.types, atom_types_to_string(types...))
-                    push!(imps_il.inters, PeriodicTorsion(periodicities=tt.periodicities,
-                                                phases=T.(tt.phases), ks=T.(tt.ks), proper=false))
-                end
-            else
-                push!(imps_il.is, j)
-                push!(imps_il.js, k)
-                push!(imps_il.ks, c)
-                push!(imps_il.ls, l)
-                push!(imps_il.types, atom_types_to_string(types...))
-                push!(imps_il.inters, PeriodicTorsion(periodicities=tt.periodicities,
-                                                    phases=T.(tt.phases), ks=T.(tt.ks), proper=false))
-            end
-        end
-    end
-    empty!(force_field.torsion_resolver.improper_cache)
-
-    # Custom impropers
-    for (c, j, k, l) in top_impropers
-        t1, t2, t3, t4 = atom_type_of[c], atom_type_of[j], atom_type_of[k], atom_type_of[l]
-
-        # See if signature is already in cache
-        ic = force_field.torsion_resolver.improper_cache
-        hit = get(ic, (t1, t2, t3, t4), :miss)
-        if hit == nothing
-            # Previously checked, and doesn't appear in the database
-            continue
-        elseif hit != :miss
-            # Signature was cached
-            # Collect permutation and parameters
-            perm, ridx = hit
-            tt = force_field.torsion_resolver.rules[ridx].params
-            isnothing(tt) && continue
-            tt isa PeriodicTorsionType && continue
-
-            # Reorder indices based on how atoms were permuted
-            src_atoms = (c, j, k, l)
-            j = src_atoms[perm[2]]
-            k = src_atoms[perm[3]]
-            l = src_atoms[perm[4]]
-            src = (t1, t2, t3, t4)
-            types = (src[perm[1]], src[perm[2]], src[perm[3]], src[perm[4]])
-        end
-
-        if hit == :miss
-            # Signature was not found
-            # Resolve improper params and oriented key (central first)
-            hit = resolve_improper_torsion(force_field, t1, t2, t3, t4, (c,j,k,l),
-                             atom_type_of, resnum_of, template_id_of, element_of)
-            if hit == nothing
-                continue
-            elseif hit == :miss
-                error("Can't match torsion, but something wrong in implementation")
-            end
-            perm, ridx = hit
-            tt = force_field.torsion_resolver.rules[ridx].params
-            isnothing(tt) && continue
-            tt isa PeriodicTorsionType && continue
-
-            # Reorder indices based on how atoms were permuted
-            src_atoms = (c, j, k, l)
-            j = src_atoms[perm[2]]
-            k = src_atoms[perm[3]]
-            l = src_atoms[perm[4]]
-            src = (t1, t2, t3, t4)
-            types = (src[perm[1]], src[perm[2]], src[perm[3]], src[perm[4]])
-        end
-        if hit != :miss
+        if tt isa HarmonicTorsionType
             push!(htors_il.is, c)
             push!(htors_il.js, j)
             push!(htors_il.ks, k)
             push!(htors_il.ls, l)
             push!(htors_il.types, atom_types_to_string(types...))
             push!(htors_il.inters, HarmonicTorsion(k=T(tt.k), θ0=T(tt.θ0)))
+        elseif r.ordering == "smirnoff"
+            a1, a2, a3, a4 = c, j, k, l
+            for (x1, x2, x3, x4) in ((a1,a2,a3,a4),
+                                    (a1,a3,a4,a2),
+                                    (a1,a4,a2,a3))
+                push!(imps_il.is, x1)
+                push!(imps_il.js, x2)
+                push!(imps_il.ks, x3)
+                push!(imps_il.ls, x4)
+                push!(imps_il.types, atom_types_to_string(types...))
+                push!(imps_il.inters, PeriodicTorsion(periodicities=tt.periodicities,
+                                            phases=T.(tt.phases), ks=T.(tt.ks), proper=false))
+            end
+        else
+            push!(imps_il.is, j)
+            push!(imps_il.js, k)
+            push!(imps_il.ks, c)
+            push!(imps_il.ls, l)
+            push!(imps_il.types, atom_types_to_string(types...))
+            push!(imps_il.inters, PeriodicTorsion(periodicities=tt.periodicities,
+                                                phases=T.(tt.phases), ks=T.(tt.ks), proper=false))
         end
     end
 

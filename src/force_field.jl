@@ -171,11 +171,9 @@ struct TorsionResolver{T,E}
     wild_impropers::Vector{Int} # p1.kind == WILD
     wild_propers::Vector{Int}   # p2.kind == WILD
 
-    # Caches
-    # Propers: unordered signature {(t1,t2,t3,t4),(t4,t3,t2,t1)} -> rule index or :miss
+    # Unordered signature {(t1,t2,t3,t4),(t4,t3,t2,t1)} -> rule index or :miss
+    # Impropers are not cached since their atom order does not only depend on the atom types
     proper_cache::Dict{Tuple{NTuple{4, String}, NTuple{4, String}}, Any}
-    # Impropers: ordered (t1,t2,t3,t4) -> (perm_indices::NTuple{4,Int}, rule_index) or :miss
-    improper_cache::Dict{NTuple{4, String}, Any}
 end
 
 struct CMAPRule{E}
@@ -246,14 +244,13 @@ function find_proper_match(t1::AbstractString, t2::AbstractString, t3::AbstractS
     end
 end
 
-# Impropers: lookup with 6-permutation scan and cache
+# Impropers: lookup with 6-permutation scan
+# Returns the atom permutation and the rule index, or nothing if no rule matches
 function find_improper_match(t1::AbstractString, t2::AbstractString, t3::AbstractString,
                              t4::AbstractString, indexes, atom_type_of, resnum_of, template_id_of,
                              element_of; resolver::TorsionResolver{T, E},
                              type_to_class::Dict{String, String}, atom_types) where {T, E}
     (c, j, k, l) = indexes
-    ic = resolver.improper_cache
-    key = (t1, t2, t3, t4)
 
     # Candidates by central atom 1 (type → class → wild)
     cand = Int[]
@@ -296,7 +293,6 @@ function find_improper_match(t1::AbstractString, t2::AbstractString, t3::Abstrac
     end
 
     if best == 0
-        ic[key] = nothing
         return nothing
     else
         if resolver.rules[best].params isa PeriodicTorsionType
@@ -413,9 +409,7 @@ function find_improper_match(t1::AbstractString, t2::AbstractString, t3::Abstrac
                 end
                 # If no wildcard leave j, k, l as-is
             end
-            bestperm = (p1, p2, p3, p4)
-            ic[key] = (bestperm, best)
-            return resolver.rules[best].params
+            return ((p1, p2, p3, p4), best)
         elseif resolver.rules[best].params isa HarmonicTorsionType
             r = resolver.rules[best]
             has_wild = r.has_wildcard
@@ -450,9 +444,7 @@ function find_improper_match(t1::AbstractString, t2::AbstractString, t3::Abstrac
                     (p2, p3) = (p3, p2)
                 end
             end
-            bestperm = (p1, p2, p3, p4)
-            ic[key] = (bestperm, best)
-            return resolver.rules[best].params
+            return ((p1, p2, p3, p4), best)
         end
     end
 end
@@ -1594,7 +1586,6 @@ function MolecularForceField(ff_files::AbstractString...; units::Bool=true,
         wild_impropers,
         wild_propers,
         Dict{Tuple{NTuple{4, String}, NTuple{4, String}} ,Any}(), # Proper cache
-        Dict{NTuple{4, String}, Any}(),                           # Improper cache
     )
 
     cmap_resolver = CMAPResolver{E}(
