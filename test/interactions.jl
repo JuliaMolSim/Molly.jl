@@ -147,6 +147,14 @@
             @test potential_energy(lj_tile, dr, a1, a2) == potential_energy(lj, dr, a1, a2)
         end
     end
+    # Testing r² instead of r gives the same force, and other cutoffs get the public call
+    for cutoff in (NoCutoff(), DistanceCutoff(0.35), ShiftedForceCutoff(0.35),
+                   CubicSplineCutoff(0.25, 0.35)), r in (0.2, 0.3, 0.4)
+        params = (0.3^2, 0.2)
+        @test Molly.force_cutoff_r2(cutoff, LennardJones(), r, r^2, params) ==
+              Molly.force_cutoff(cutoff, LennardJones(), r, params)
+    end
+
     inter_kwargs(I) = (;)
     inter_kwargs(::Type{Mie}) = (m=6, n=12)
     inter_kwargs(::Type{<:Union{DoubleExponential, DoubleExponentialSoftCore}}) = dexp_kwargs

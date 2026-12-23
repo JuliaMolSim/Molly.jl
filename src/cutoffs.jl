@@ -376,3 +376,11 @@ function force_cutoff(c::KernelCutoff{2}, inter, r, params)
     return ifelse(r <= c.cutoff.dist_activation, pairwise_force(inter, r, params),
                   force_apply_cutoff(c.cutoff, inter, r, params))
 end
+
+# `force_cutoff` for interactions that also know r²: the built-in cutoffs then test r² instead
+#   of r, which is faster on the GPU. Other cutoffs get the usual call.
+@inline function force_cutoff_r2(cutoff, inter, r, r2, params)
+    kernel_can_cut(cutoff) || return force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(KernelCutoff(cutoff), inter, r, params)
+    return ifelse(r2 <= cutoff_sqdist(cutoff), f, zero(f))
+end

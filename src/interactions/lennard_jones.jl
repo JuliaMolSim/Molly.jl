@@ -96,7 +96,7 @@ parameter_fields(::Type{<:LennardJones}) = ((:weight_special, "weight_14"),)
     σ2 = σ^2
     params = (σ2, ϵ)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff_r2(cutoff, inter, r, r2, params)
     if special
         return (f * inv_r * inter.weight_special) * dr
     else
