@@ -67,6 +67,10 @@ Custom mixing schemes should implement this function if fields not specified by
 """
 mixing_atom_fields(mr) = ()
 
+# Whether a σ mixing is finite for atoms with σ = 0, so that the tiled kernels can drop
+#   `LJZeroShortcut`, see `tile_lj_shortcut`
+finite_for_zero_σ(mixing) = false
+
 @doc raw"""
     LorentzMixing()
 
@@ -101,6 +105,7 @@ The rule for mixing σ parameters for a given mixing scheme.
 Custom mixing schemes can implement this function.
 """
 σ_mixing(m::LorentzMixing, atom_i, atom_j, args...) = xy_mixing(m, atom_i.σ , atom_j.σ, args...)
+finite_for_zero_σ(::LorentzMixing) = true
 
 """
     ϵ_mixing(mixing, atom_i, atom_j, args...)
@@ -175,6 +180,7 @@ function xy_mixing(::GeometricMixing, x::Tuple, y::Tuple, λ_params, alch_role, 
 end
 
 σ_mixing(m::GeometricMixing, atom_i, atom_j, args...) = xy_mixing(m, atom_i.σ, atom_j.σ, args...)
+finite_for_zero_σ(::GeometricMixing) = true
 ϵ_mixing(m::GeometricMixing, atom_i, atom_j, args...) = xy_mixing(m, atom_i.ϵ, atom_j.ϵ, args...)
 λ_mixing(m::GeometricMixing, atom_i, atom_j, args...) = xy_mixing(m, atom_i.λ, atom_j.λ, args...)
 A_mixing(m::GeometricMixing, atom_i, atom_j, args...) = xy_mixing(m, atom_i.A, atom_j.A, args...)
@@ -201,6 +207,8 @@ function σ_mixing(::WaldmanHaglerMixing, atom_i, atom_j, args...)
     T = typeof(ustrip(atom_i.σ))
     return ((atom_i.σ^6 + atom_j.σ^6) / 2) ^ T(1/6)
 end
+
+finite_for_zero_σ(::WaldmanHaglerMixing) = true
 
 function ϵ_mixing(::WaldmanHaglerMixing, atom_i, atom_j, args...)
     return 2 * sqrt(atom_i.ϵ * atom_j.ϵ) * ((atom_i.σ^3 * atom_j.σ^3) / (atom_i.σ^6 + atom_j.σ^6))
@@ -381,6 +389,7 @@ struct MixingException{M, E}
 end
 
 mixing_atom_fields(::MixingException) = (:atom_type,)
+finite_for_zero_σ(me::MixingException) = finite_for_zero_σ(me.mixing)
 
 function σ_mixing(me::MixingException, atom_i, atom_j, args...)
     default = σ_mixing(me.mixing, atom_i, atom_j, args...)

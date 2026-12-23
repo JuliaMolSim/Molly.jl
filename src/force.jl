@@ -626,6 +626,8 @@ mutable struct BuffersGPU{F, P, V, VN, VS, KT, PT, C, M, IT, ITT, ITD, NIT, OIT,
     num_tile_candidates::Int
     neighbor_reference::Base.RefValue{Any}
     tile_scratch::Base.RefValue{Any}
+    has_zero_lj_atoms::Bool
+    has_switched_off_atoms::Bool
 end
 
 function BuffersGPU(fs_mat, pe_vec_nounits, virial, virial_nounits, kin_tensor, pres_tensor,
@@ -659,7 +661,7 @@ function BuffersGPU(fs_mat, pe_vec_nounits, virial, virial_nounits, kin_tensor, 
                       atoms_reordered, fs_mat_reordered, Base.RefValue{Any}(nothing),
                       step_n_preprocessed, sparse_pair_generation, UInt64(0), UInt64(0),
                       num_pairs, num_pairs, Base.RefValue{Any}(nothing),
-                      Base.RefValue{Any}(nothing))
+                      Base.RefValue{Any}(nothing), true, true)
 end
 
 function clear_constraint_virial!(buffers::BuffersCPU, step_n::Integer)
@@ -823,7 +825,8 @@ function init_buffers_gpu(sys::System{D, <:Any, T, TH}, n_threads,
                       interacting_tiles_overflow, coords_reordered, velocities_reordered,
                       atoms_reordered, fs_mat_reordered, Base.RefValue{Any}(nothing),
                       -1, UInt64(0), UInt64(0), UInt64(0), 0, 0,
-                      Base.RefValue{Any}(nothing), Base.RefValue{Any}(nothing))
+                      Base.RefValue{Any}(nothing), Base.RefValue{Any}(nothing),
+                      (tiled ? zero_lj_atoms(sys.atoms) : (true, true))...)
 end
 
 """

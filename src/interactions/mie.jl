@@ -43,6 +43,7 @@ function Mie(;
 end
 
 use_neighbors(inter::Mie) = inter.use_neighbors
+only_mixes_σϵ(::Mie) = true
 
 required_atom_fields(inter::Mie) = (:σ, :ϵ, :λ,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...)

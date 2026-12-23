@@ -44,6 +44,7 @@ when the long-range correction to the potential energy is required.
 end
 
 use_neighbors(inter::LennardJones) = inter.use_neighbors
+only_mixes_σϵ(::LennardJones) = true
 
 required_atom_fields(inter::LennardJones) = (:σ, :ϵ, :λ,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...)
@@ -100,6 +101,30 @@ parameter_fields(::Type{<:LennardJones}) = ((:weight_special, "weight_14"),)
     else
         return (f * inv_r) * dr
     end
+end
+
+# Whether an interaction has the fields of `LennardJones`, reads σ and ϵ only through its
+#   mixings and is zero for a zero ϵ, so that the tiled kernels can drop its `LJZeroShortcut`
+only_mixes_σϵ(inter) = false
+
+# The tiled kernels drop `LJZeroShortcut`, as its branch saves no time there. A zero ϵ gives
+#   zero force anyway, and this mixing makes ϵ zero for atoms with σ = 0.
+struct ZeroσGeometricMixing end
+
+function ϵ_mixing(::ZeroσGeometricMixing, atom_i, atom_j, args...)
+    return xy_mixing(GeometricMixing(), ϵ_or_zero(atom_i), ϵ_or_zero(atom_j), args...)
+end
+
+# zero epsilon for sigma=0 in mixings that do not give a zero sigma themselves
+ϵ_or_zero(atom) = ifelse(iszero_value(atom.σ), zero(atom.ϵ), atom.ϵ)
+tile_ϵ_mixing(::GeometricMixing) = GeometricMixing()
+tile_ϵ_mixing(σ_mixing) = ZeroσGeometricMixing()
+
+# The shortcut and the mixing of ϵ in the tiled kernels
+tile_lj_shortcut(shortcut, σ_mixing, ϵ_mixing) = (shortcut, ϵ_mixing)
+function tile_lj_shortcut(shortcut::LJZeroShortcut, σ_mixing, ϵ_mixing::GeometricMixing)
+    finite_for_zero_σ(σ_mixing) || return (shortcut, ϵ_mixing)
+    return (nothing, tile_ϵ_mixing(σ_mixing))
 end
 
 function pairwise_force(::LennardJones, r, (σ2, ϵ))

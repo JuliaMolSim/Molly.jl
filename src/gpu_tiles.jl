@@ -1523,6 +1523,47 @@ function launch_energy_kernel!(pe_vec_nounits, buffers, sys, pairwise_inters, r_
 end
 
 #=
+A pairwise interaction as the tiled kernels evaluate it, which gives the same results with less
+work per pair. The work-items of a segment wait for each other, so a shortcut that only skips
+the work of some pairs saves no time, and its test and branch cost instructions.
+What can be left out is a property of the interaction, see `only_mixes_σϵ`, which is `false` by
+default.
+=#
+function tile_interaction(inter, ::Val{drop_shortcut}=Val(true)) where drop_shortcut
+    return (drop_shortcut && only_mixes_σϵ(inter) ? drop_lj_shortcut(inter) : inter)
+end
+
+tile_interactions(inters, drop_shortcut) = map(inter -> tile_interaction(inter, drop_shortcut), inters)
+
+# Whether some atoms have a zero ϵ or σ, and whether some of these also have no charge, see
+#   `drops_lj_shortcut`. Other atom types count as both, as they can have their own mixing rules.
+function zero_lj_atoms(atoms)
+    eltype(atoms) <: Atom || return (true, true)
+    return mapreduce(atom -> (zero_lj(atom), zero_lj(atom) && iszero_value(atom.charge)),
+                     (a, b) -> (a[1] | b[1], a[2] | b[2]), atoms; init=(false, false))
+end
+
+zero_lj(atom) = iszero_value(atom.ϵ) || iszero_value(atom.σ)
+
+# Whether the kernels can drop `LJZeroShortcut` for the interactions given. An atom with zero ϵ
+#   or σ is only kept apart from others by its charge, and without the shortcut two atoms that
+#   almost overlap give NaN.
+function drops_lj_shortcut(buffers, inters)
+    any(reads_charge, inters) && return !buffers.has_switched_off_atoms
+    return !buffers.has_zero_lj_atoms
+end
+
+function reads_charge(inter)
+    fields = required_atom_fields(inter)
+    return !isnothing(fields) && :charge in fields
+end
+
+function drop_lj_shortcut(inter)
+    shortcut, ϵ_mixing = tile_lj_shortcut(inter.shortcut, inter.σ_mixing, inter.ϵ_mixing)
+    return replace_fields(inter, (shortcut=shortcut, ϵ_mixing=ϵ_mixing))
+end
+
+#=
 Launch `force_kernel!` with `block_y` tiles per work-group, or fewer if the backend or the
 compiled kernel does not allow that many, see `tiles_per_group` and `clamp_block_y`.
 `inner` is `nothing` or the inner masks of the dynamic pruning, see `inner_kernel_args`.
@@ -1541,19 +1582,21 @@ function launch_force_tiles!(buffers, sys::System{D, <:Any, T, TH}, pairwise_int
     uses_vel = any_uses_velocity(pairwise_inters)
     launch_force_tiles!(kernel_backend, options, buffers, sys, pairwise_inters, Val(needs_vir),
                         step_n, Val(Int(block_y)), W, Val(paired), Val(uses_vel), inner,
-                        r_cut2_val)
+                        r_cut2_val, Val(drops_lj_shortcut(buffers, pairwise_inters)))
     return buffers
 end
 
 function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:Any, T, TH},
                              pairwise_inters, ::Val{needs_vir}, step_n, ::Val{block_y},
                              ::Val{W}, ::Val{paired}, ::Val{uses_vel}, inner,
-                             ::Val{r_cut2}) where {D, T, TH, needs_vir, block_y, W, paired,
+                             ::Val{r_cut2},
+                             drop_shortcut) where {D, T, TH, needs_vir, block_y, W, paired,
                                                    uses_vel, r_cut2}
     N = length(sys.coords)
     args = (buffers.fs_mat_reordered, buffers.virial_slots, buffers.coords_reordered,
-            buffers.velocities_reordered, buffers.atoms_reordered, Val(N), Val(r_cut2),
-            Val(sys.force_units), pairwise_inters, tile_boundary(sys), step_n,
+            buffers.velocities_reordered, buffers.atoms_reordered, Val(N),
+            Val(r_cut2), Val(sys.force_units), tile_interactions(pairwise_inters, drop_shortcut),
+            tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T), Val(TH),
             Val(D), Val(block_y), Val(W), Val(paired), Val(uses_vel),
             buffers.interacting_tiles_i,
@@ -1567,7 +1610,8 @@ function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:
         by = clamp_block_y(block_y, _ -> 0, typemax(Int), KI.max_work_group_size(kernel))
         return launch_force_tiles!(kernel_backend, options, buffers, sys, pairwise_inters,
                                    Val(needs_vir), step_n, Val(Int(by)), Val(W),
-                                   Val(paired), Val(uses_vel), inner, Val(r_cut2))
+                                   Val(paired), Val(uses_vel), inner, Val(r_cut2),
+                                   drop_shortcut)
     end
     kernel(args...; numgroups=cld(buffers.num_pairs, block_y), workgroupsize=items)
     return buffers
@@ -1586,19 +1630,22 @@ function launch_energy_tiles!(pe_vec_nounits, buffers, sys::System{D, <:Any, T, 
     uses_vel = any_uses_velocity(pairwise_inters)
     launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers, sys,
                          pairwise_inters, step_n, Val(Int(block_y)), W, Val(paired),
-                         Val(uses_vel), inner, r_cut2_val)
+                         Val(uses_vel), inner, r_cut2_val,
+                         Val(drops_lj_shortcut(buffers, pairwise_inters)))
     return pe_vec_nounits
 end
 
 function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
                               sys::System{D, <:Any, T, TH}, pairwise_inters, step_n,
                               ::Val{block_y}, ::Val{W}, ::Val{paired}, ::Val{uses_vel},
-                              inner, ::Val{r_cut2}) where {D, T, TH, block_y, W, paired,
-                                                           uses_vel, r_cut2}
+                              inner, ::Val{r_cut2},
+                              drop_shortcut) where {D, T, TH, block_y, W, paired, uses_vel,
+                                                    r_cut2}
     N = length(sys.coords)
     args = (pe_vec_nounits, buffers.coords_reordered, buffers.velocities_reordered,
-            buffers.atoms_reordered, Val(N), Val(r_cut2), Val(sys.energy_units),
-            pairwise_inters, tile_boundary(sys), step_n,
+            buffers.atoms_reordered, Val(N), Val(r_cut2),
+            Val(sys.energy_units), tile_interactions(pairwise_inters, drop_shortcut),
+            tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(T), Val(TH), Val(D),
             Val(block_y), Val(W), Val(paired), Val(uses_vel), buffers.interacting_tiles_i,
             buffers.interacting_tiles_j, buffers.interacting_tiles_type,
@@ -1610,7 +1657,8 @@ function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
         by = clamp_block_y(block_y, _ -> 0, typemax(Int), KI.max_work_group_size(kernel))
         return launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers, sys,
                                     pairwise_inters, step_n, Val(Int(by)), Val(W),
-                                    Val(paired), Val(uses_vel), inner, Val(r_cut2))
+                                    Val(paired), Val(uses_vel), inner, Val(r_cut2),
+                                    drop_shortcut)
     end
     kernel(args...; numgroups=cld(buffers.num_pairs, block_y), workgroupsize=items)
     return pe_vec_nounits

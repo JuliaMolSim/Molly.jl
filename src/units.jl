@@ -114,7 +114,9 @@ end
 
 # Build a struct like `x` with some fields replaced
 function replace_fields(x::X, new_fields::NamedTuple) where X
-    return X.name.wrapper((get(new_fields, f, getfield(x, f)) for f in fieldnames(X))...)
+    # `ntuple` instead of a generator keeps the type of the result known
+    fields = NamedTuple{fieldnames(X)}(ntuple(i -> getfield(x, i), Val(fieldcount(X))))
+    return X.name.wrapper(merge(fields, new_fields)...)
 end
 
 # The fields of a struct whose type does not follow the float type of the system, such as a

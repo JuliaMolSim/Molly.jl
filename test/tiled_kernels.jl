@@ -1,3 +1,15 @@
+# An atom type with its own mixing of ϵ
+struct MeanϵAtom{T}
+    index::Int32
+    mass::T
+    charge::T
+    σ::T
+    ϵ::T
+    λ::T
+end
+
+Molly.ϵ_mixing(::Molly.GeometricMixing, a::MeanϵAtom, b::MeanϵAtom, args...) = (a.ϵ + b.ϵ) / 2
+
 @testset "Tiled GPUNeighborFinder kernels" begin
     # The tiled kernels of GPUNeighborFinder are KernelAbstractions/KernelInterface kernels,
     #   so they run on every GPU backend that supports them and also with `Array`s on the
@@ -332,5 +344,66 @@
             @test from_device(buffers.interacting_tiles_type)[1:n_live] == types[keep]
             @test from_device(buffers.interacting_tiles_diag)[1:n_live] == tiles_diag[keep]
         end
+    end
+
+    # Own mixing rules of an atom type are used, also for atoms with ϵ = 0
+    for AT in filter(AT -> AT <: AbstractGPUArray, tiled_array_types)
+        n_atoms, boundary = 100, CubicBoundary(3.0)
+        coords = place_atoms(n_atoms, boundary; min_dist=0.2)
+        atoms = [MeanϵAtom(Int32(i), 10.0, (isodd(i) ? 0.2 : -0.2), 0.2, 0.1 * (i % 3), 1.0)
+                 for i in 1:n_atoms]
+        inters = (LennardJones(cutoff=DistanceCutoff(1.0)),
+                  CoulombReactionField(dist_cutoff=1.0, coulomb_const=138.935458))
+        sys_cpu = System(atoms=atoms, coords=coords, boundary=boundary, pairwise_inters=inters,
+                         neighbor_finder=DistanceNeighborFinder(n_atoms=n_atoms,
+                                                                dist_cutoff=1.0),
+                         force_units=NoUnits, energy_units=NoUnits)
+        sys_gpu = System(atoms=to_device(atoms, AT), coords=to_device(coords, AT),
+                         boundary=boundary, pairwise_inters=inters,
+                         neighbor_finder=GPUNeighborFinder(n_atoms=n_atoms, dist_cutoff=1.0,
+                                                           array_type=AT),
+                         force_units=NoUnits, energy_units=NoUnits)
+        @test maximum(norm.(from_device(forces(sys_gpu)) .- forces(sys_cpu))) < 1e-9
+        @test potential_energy(sys_gpu) ≈ potential_energy(sys_cpu)
+    end
+
+    # Atoms that are switched off can overlap with others, which gives zero and not NaN
+    for AT in tiled_gpu_array_types_f32
+        n_atoms, boundary = 100, CubicBoundary(3.0f0)
+        coords = place_atoms(n_atoms, boundary; min_dist=0.2f0)
+        coords[1] = coords[2] .+ SVector(1.0f-4, 0.0f0, 0.0f0)
+        coords_overlap = copy(coords)
+        coords_overlap[1] = coords_overlap[2]
+        lj = LennardJones(cutoff=DistanceCutoff(1.0f0))
+        rf = CoulombReactionField(dist_cutoff=1.0f0, solvent_dielectric=78.3f0,
+                                  coulomb_const=138.935458f0)
+        function zero_ϵ_sys(charge, inters, array_type, coords=coords)
+            atoms = [Atom(index=i, mass=10.0f0, charge=(i == 1 ? charge : 0.2f0),
+                          σ=0.2f0, ϵ=(i == 1 ? 0.0f0 : 0.2f0), λ=1.0f0)
+                     for i in 1:n_atoms]
+            nf = (array_type <: AbstractGPUArray ?
+                  GPUNeighborFinder(n_atoms=n_atoms, dist_cutoff=1.0f0, array_type=array_type) :
+                  DistanceNeighborFinder(n_atoms=n_atoms, dist_cutoff=1.0f0))
+            return System(atoms=to_device(atoms, array_type),
+                          coords=to_device(coords, array_type), boundary=boundary,
+                          pairwise_inters=inters, neighbor_finder=nf, force_units=NoUnits,
+                          energy_units=NoUnits)
+        end
+        # Not (lj, rf) with r = 0, as the reaction field then is NaN for any charge
+        for (inters, coords_test) in (((lj,), coords), ((lj,), coords_overlap),
+                                      ((lj, rf), coords))
+            sys_cpu = zero_ϵ_sys(0.0f0, inters, Array, coords_test)
+            sys_gpu = zero_ϵ_sys(0.0f0, inters, AT, coords_test)
+            fs_ref = forces(sys_cpu)
+            @test maximum(norm.(from_device(forces(sys_gpu)) .- fs_ref)) <
+                                                        1e-5 * maximum(norm.(fs_ref))
+            @test isapprox(potential_energy(sys_gpu), potential_energy(sys_cpu); rtol=1e-4)
+            @test !Molly.drops_lj_shortcut(Molly.init_buffers_gpu(sys_gpu, 1), inters)
+        end
+        # A charge keeps atoms with ϵ = 0 apart from others if an interaction reads it, also
+        #   for interactions other than those of the system
+        buffers_charged = Molly.init_buffers_gpu(zero_ϵ_sys(0.2f0, (lj, rf), AT), 1)
+        @test  Molly.drops_lj_shortcut(buffers_charged, (lj, rf))
+        @test !Molly.drops_lj_shortcut(buffers_charged, (lj,))
     end
 end
