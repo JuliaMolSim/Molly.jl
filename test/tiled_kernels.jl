@@ -346,6 +346,55 @@ Molly.ϵ_mixing(::Molly.GeometricMixing, a::MeanϵAtom, b::MeanϵAtom, args...) 
         end
     end
 
+    # Interactions can also be given as a named tuple
+    for AT in tiled_array_types
+        n_atoms, r_cut, boundary = 100, 1.0, CubicBoundary(3.0)
+        coords = place_atoms(n_atoms, boundary; min_dist=0.1)
+        atoms = [Atom(index=i, mass=10.0, charge=(isodd(i) ? 0.2 : -0.2), σ=0.2, ϵ=0.2)
+                 for i in 1:n_atoms]
+        lj = LennardJones(use_neighbors=true, cutoff=DistanceCutoff(r_cut))
+        rf = CoulombReactionField(dist_cutoff=r_cut, use_neighbors=true,
+                                  coulomb_const=138.935458)
+        sys_tuple, sys_named = map(((lj, rf), (lj=lj, rf=rf))) do pairwise_inters
+            System(atoms=to_device(atoms, AT), coords=to_device(coords, AT),
+                   boundary=boundary, pairwise_inters=pairwise_inters,
+                   neighbor_finder=GPUNeighborFinder(n_atoms=n_atoms, dist_cutoff=r_cut,
+                                                     array_type=AT),
+                   force_units=NoUnits, energy_units=NoUnits)
+        end
+        @test eltype(Molly.tile_atoms(sys_named)) <: Molly.TileLJAtom
+        AT <: AbstractGPUArray || continue
+        @test from_device(forces(sys_named)) ≈ from_device(forces(sys_tuple))
+        @test potential_energy(sys_named) ≈ potential_energy(sys_tuple)
+    end
+
+    # Interactions given with a keyword argument
+    for AT in filter(AT -> AT <: AbstractGPUArray, tiled_array_types)
+        n_atoms, boundary = 100, CubicBoundary(3.0)
+        coords = place_atoms(n_atoms, boundary; min_dist=0.2)
+        atoms = [Atom(index=i, mass=10.0, charge=(isodd(i) ? 0.2 : -0.2), σ=0.2 + 0.001i,
+                      ϵ=0.2) for i in 1:n_atoms]
+        function tile_sys(inters, array_type)
+            nf = (array_type <: AbstractGPUArray ?
+                  GPUNeighborFinder(n_atoms=n_atoms, dist_cutoff=1.0, array_type=array_type) :
+                  DistanceNeighborFinder(n_atoms=n_atoms, dist_cutoff=1.0))
+            return System(atoms=to_device(atoms, array_type),
+                          coords=to_device(coords, array_type), boundary=boundary,
+                          pairwise_inters=inters, neighbor_finder=nf, force_units=NoUnits,
+                          energy_units=NoUnits)
+        end
+        lj = LennardJones(cutoff=DistanceCutoff(1.0))
+        lj_geometric = LennardJones(cutoff=DistanceCutoff(1.0),
+                                    σ_mixing=Molly.GeometricMixing())
+        rf = CoulombReactionField(dist_cutoff=1.0, coulomb_const=138.935458)
+        # The atoms are stored for Lorentz mixing
+        sys_gpu, sys_geometric = tile_sys((lj, rf), AT), tile_sys((lj_geometric,), AT)
+        @test from_device(forces(sys_gpu; pairwise_inters=(lj_geometric,))) ≈
+                                        from_device(forces(sys_geometric))
+        @test potential_energy(sys_gpu; pairwise_inters=(lj_geometric,)) ≈
+                                        potential_energy(sys_geometric)
+    end
+
     # Own mixing rules of an atom type are used, also for atoms with ϵ = 0
     for AT in filter(AT -> AT <: AbstractGPUArray, tiled_array_types)
         n_atoms, boundary = 100, CubicBoundary(3.0)

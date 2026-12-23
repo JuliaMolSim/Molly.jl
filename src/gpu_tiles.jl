@@ -1563,6 +1563,44 @@ function drop_lj_shortcut(inter)
     return replace_fields(inter, (shortcut=shortcut, ϵ_mixing=ϵ_mixing))
 end
 
+# The type of the reordered atoms: `TileLJAtom` if all interactions can read it, and one does
+tile_atom_type(inters, A) = A
+function tile_atom_type(inters, A::Type{<:Atom{<:Any, <:Any, <:Any, <:Number, <:Number}})
+    any(reads_σϵ, inters) || return A
+    for S in (LorentzMixing, GeometricMixing)
+        all(inter -> reads_tile_atoms(inter, S), inters) && return TileLJAtom{S}
+    end
+    return A
+end
+
+function reads_σϵ(inter)
+    fields = required_atom_fields(inter)
+    return isnothing(fields) || :σ in fields || :ϵ in fields
+end
+
+# Whether an interaction gives the same result with `TileLJAtom`s for the σ mixing `S`
+function reads_tile_atoms(inter, S)
+    reads_σϵ(inter) || return true
+    return only_mixes_σϵ(inter) && inter.shortcut isa LJZeroShortcut &&
+           inter.σ_mixing isa S && inter.ϵ_mixing isa GeometricMixing
+end
+
+# The array for the reordered atoms
+tile_atoms(sys) = tile_atoms(tile_atom_type(values(sys.pairwise_inters), eltype(sys.atoms)),
+                             sys.atoms)
+tile_atoms(::Type{A}, atoms) where A = map(atom -> tile_atom(A, atom), atoms)
+
+# The reordered atoms for the interactions given, which can be others than those of the system
+#   and then may not be able to read the `TileLJAtom`s
+function launch_atoms(buffers, sys, inters)
+    return launch_atoms(eltype(buffers.atoms_reordered), buffers, sys, inters)
+end
+launch_atoms(A, buffers, sys, inters) = buffers.atoms_reordered
+function launch_atoms(::Type{<:TileLJAtom{S}}, buffers, sys, inters) where S
+    all(inter -> reads_tile_atoms(inter, S), inters) && return buffers.atoms_reordered
+    return sys.atoms[buffers.reorder_seq]
+end
+
 #=
 Launch `force_kernel!` with `block_y` tiles per work-group, or fewer if the backend or the
 compiled kernel does not allow that many, see `tiles_per_group` and `clamp_block_y`.
@@ -1594,7 +1632,7 @@ function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:
                                                    uses_vel, r_cut2}
     N = length(sys.coords)
     args = (buffers.fs_mat_reordered, buffers.virial_slots, buffers.coords_reordered,
-            buffers.velocities_reordered, buffers.atoms_reordered, Val(N),
+            buffers.velocities_reordered, launch_atoms(buffers, sys, pairwise_inters), Val(N),
             Val(r_cut2), Val(sys.force_units), tile_interactions(pairwise_inters, drop_shortcut),
             tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T), Val(TH),
@@ -1643,7 +1681,7 @@ function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
                                                     r_cut2}
     N = length(sys.coords)
     args = (pe_vec_nounits, buffers.coords_reordered, buffers.velocities_reordered,
-            buffers.atoms_reordered, Val(N), Val(r_cut2),
+            launch_atoms(buffers, sys, pairwise_inters), Val(N), Val(r_cut2),
             Val(sys.energy_units), tile_interactions(pairwise_inters, drop_shortcut),
             tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(T), Val(TH), Val(D),
@@ -2220,7 +2258,7 @@ end
     coords_reordered[i] = reordered_coord(coords[original_i], boundary)
     velocities_reordered[i] = velocities[original_i]
     if reorder_atoms
-        atoms_reordered[i] = atoms[original_i]
+        atoms_reordered[i] = tile_atom(eltype(atoms_reordered), atoms[original_i])
     end
 end
 

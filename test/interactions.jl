@@ -73,6 +73,58 @@
     lj_lorentz_ϵ = LennardJones(ϵ_mixing=Molly.LorentzMixing())
     @test Molly.tile_interaction(lj_lorentz_ϵ) === lj_lorentz_ϵ
 
+    # Atoms that store σ/2 or √σ and √ϵ for the tiled kernels give the same results
+    for σ_mix in (Molly.LorentzMixing(), Molly.GeometricMixing()),
+            (l_unit, e_unit) in ((1, 1), (u"nm", u"kJ * mol^-1")),
+            (lj_type, lj_kwargs) in ((LennardJones, (;)), (SoftSphere, (;)),
+                                     (Mie, (m=6, n=12)))
+        lj_ta = lj_type(; cutoff=DistanceCutoff(0.35l_unit), σ_mixing=σ_mix, lj_kwargs...)
+        atom_type_ta = typeof(Atom(charge=0.1, σ=0.3l_unit, ϵ=0.2e_unit))
+        tile_type = Molly.tile_atom_type((lj_ta, CoulombEwald(dist_cutoff=0.35l_unit)),
+                                         atom_type_ta)
+        @test tile_type == Molly.TileLJAtom{typeof(σ_mix)}
+        lj_ta_tile = Molly.tile_interaction(lj_ta)
+        for (σ_a, ϵ_a) in ((0.3, 0.2), (0.0, 0.2), (0.3, 0.0)),
+                (σ_b, ϵ_b) in ((0.25, 0.3), (0.0, 0.3))
+            atom_a = Atom(charge=0.1, σ=σ_a * l_unit, ϵ=ϵ_a * e_unit)
+            atom_b = Atom(charge=-0.2, σ=σ_b * l_unit, ϵ=ϵ_b * e_unit)
+            tile_a = Molly.tile_atom(tile_type, atom_a)
+            tile_b = Molly.tile_atom(tile_type, atom_b)
+            @test tile_a isa tile_type
+            @test sizeof(tile_a) == sizeof(atom_a)
+            for dr_ab in (SVector(0.3, 0.0, 0.0) * l_unit, SVector(0.1, 0.2, 0.15) * l_unit)
+                @test isapprox(ustrip.(force(lj_ta_tile, dr_ab, tile_a, tile_b)),
+                               ustrip.(force(lj_ta, dr_ab, atom_a, atom_b));
+                               rtol=1e-12, atol=1e-12)
+                @test isapprox(ustrip(potential_energy(lj_ta_tile, dr_ab, tile_a, tile_b)),
+                               ustrip(potential_energy(lj_ta, dr_ab, atom_a, atom_b));
+                               rtol=1e-12, atol=1e-12)
+            end
+        end
+    end
+    atom_type_f64 = Atom{Int, Float64, Float64, Float64, Float64, Float64}
+    lj_ta_ref = LennardJones(cutoff=DistanceCutoff(0.35))
+    # Other interactions that read σ or ϵ, or none that does, keep the original atoms
+    for inters in ((lj_ta_ref, DoubleExponential(; dexp_kwargs...)),
+                   (lj_ta_ref, LennardJones(σ_mixing=Molly.GeometricMixing())),
+                   (LennardJones(shortcut=nothing),), (CoulombEwald(dist_cutoff=0.35),), ())
+        @test Molly.tile_atom_type(inters, atom_type_f64) == atom_type_f64
+    end
+    atom_type_alch = typeof(Atom(σ=(0.3, 0.2), ϵ=(0.2, 0.1)))
+    @test Molly.tile_atom_type((lj_ta_ref,), atom_type_alch) == atom_type_alch
+    # The tiled atoms have no σ and ϵ, so they can't be mistaken for the original ones
+    tile_type_ref = typeof(Molly.tile_atom(Molly.tile_atom_type((lj_ta_ref,), atom_type_f64),
+                                           Atom(charge=0.1, σ=0.3, ϵ=0.2)))
+    @test !hasfield(tile_type_ref, :σ) && !hasfield(tile_type_ref, :ϵ)
+    @test Molly.resolve_atom_fields((:σ, :ϵ, :charge), tile_type_ref) ==
+                                                                (:σ_part, :sqrt_ϵ, :charge)
+    # Whether interactions given instead of those of the system can read the stored atoms
+    for (inter, can_read) in ((lj_ta_ref, true), (CoulombEwald(dist_cutoff=0.35), true),
+                              (DoubleExponential(; dexp_kwargs...), false),
+                              (LennardJones(σ_mixing=Molly.GeometricMixing()), false))
+        @test Molly.reads_tile_atoms(inter, Molly.LorentzMixing) == can_read
+    end
+
     @test  use_neighbors(LennardJones())
     @test !use_neighbors(LennardJones(use_neighbors=false))
     @test  use_neighbors(DoubleExponential(; dexp_kwargs...))

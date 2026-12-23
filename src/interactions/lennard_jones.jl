@@ -105,6 +105,7 @@ end
 
 # Whether an interaction has the fields of `LennardJones`, reads σ and ϵ only through its
 #   mixings and is zero for a zero ϵ, so that the tiled kernels can drop its `LJZeroShortcut`
+#   and store the atoms as `TileLJAtom`s
 only_mixes_σϵ(inter) = false
 
 # The tiled kernels drop `LJZeroShortcut`, as its branch saves no time there. A zero ϵ gives
@@ -125,6 +126,48 @@ tile_lj_shortcut(shortcut, σ_mixing, ϵ_mixing) = (shortcut, ϵ_mixing)
 function tile_lj_shortcut(shortcut::LJZeroShortcut, σ_mixing, ϵ_mixing::GeometricMixing)
     finite_for_zero_σ(σ_mixing) || return (shortcut, ϵ_mixing)
     return (nothing, tile_ϵ_mixing(σ_mixing))
+end
+
+# An `Atom` as stored for the tiled kernels, with √ϵ and the part of σ that one atom adds to
+#   the mixing `S`: σ/2 for Lorentz and √σ for geometric mixing. This saves the square root of
+#   the mixing for every pair. Atoms with σ = 0 get a zero ϵ, see `ZeroσGeometricMixing`.
+struct TileLJAtom{S, T, M, C, P, E, L}
+    index::Int32
+    atom_type::T
+    mass::M
+    charge::C
+    σ_part::P
+    sqrt_ϵ::E
+    λ::L
+    alch_role::Int32
+end
+
+tile_σ_part(::Type{LorentzMixing}, σ) = σ / 2
+tile_σ_part(::Type{GeometricMixing}, σ) = sqrt(abs(σ))
+
+# `atom` as an atom of the given type, see `tile_atom_type`
+tile_atom(::Type, atom) = atom
+function tile_atom(::Type{<:TileLJAtom{S}}, atom::Atom{T, M, C, <:Any, <:Any, L}) where {
+                                                                        S, T, M, C, L}
+    σ_part, sqrt_ϵ = tile_σ_part(S, atom.σ), sqrt(abs(ϵ_or_zero(atom)))
+    return TileLJAtom{S, T, M, C, typeof(σ_part), typeof(sqrt_ϵ), L}(atom.index,
+                        atom.atom_type, atom.mass, atom.charge, σ_part, sqrt_ϵ, atom.λ,
+                        atom.alch_role)
+end
+
+σ_mixing(::LorentzMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.σ_part + b.σ_part
+σ_mixing(::GeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.σ_part * b.σ_part
+ϵ_mixing(::GeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.sqrt_ϵ * b.sqrt_ϵ
+ϵ_mixing(::ZeroσGeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.sqrt_ϵ * b.sqrt_ϵ
+
+# `sqrt_ϵ` is also zero for σ = 0
+function shortcut_pair(::LJZeroShortcut, a::TileLJAtom, b::TileLJAtom, args...)
+    return iszero_value(a.sqrt_ϵ) || iszero_value(b.sqrt_ϵ)
+end
+
+# The fields to pass between work-items for interactions that read the given fields of `Atom`
+@generated function resolve_atom_fields(::Val{syms}, ::Type{<:TileLJAtom}) where syms
+    return map(s -> (s === :σ ? :σ_part : s === :ϵ ? :sqrt_ϵ : s), syms)
 end
 
 function pairwise_force(::LennardJones, r, (σ2, ϵ))
