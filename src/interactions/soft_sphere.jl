@@ -20,6 +20,7 @@ V(r_{ij}) = 4\varepsilon_{ij} \left(\frac{\sigma_{ij}}{r_{ij}}\right)^{12}
 end
 
 use_neighbors(inter::SoftSphere) = inter.use_neighbors
+kernel_can_cut(::SoftSphere) = true
 only_mixes_σϵ(::SoftSphere) = true
 
 required_atom_fields(inter::SoftSphere) = (:σ, :ϵ, :λ,

@@ -45,6 +45,7 @@ The interaction between special pairs is scaled by `weight_special`.
 end
 
 use_neighbors(inter::Coulomb) = inter.use_neighbors
+kernel_can_cut(::Coulomb) = true
 
 required_atom_fields(::Coulomb) = (:charge,)
 
@@ -173,6 +174,7 @@ In single topology the charges are interpolated between the end states.
 end
 
 use_neighbors(inter::CoulombScaled) = inter.use_neighbors
+kernel_can_cut(::CoulombScaled) = true
 
 required_atom_fields(::CoulombScaled) = (:charge, :λ, :alch_role)
 
@@ -399,6 +401,7 @@ function CoulombSoftCoreBeutler(; cutoff=NoCutoff(), α=0.3, use_neighbors=true,
 end
 
 use_neighbors(inter::CoulombSoftCoreBeutler) = inter.use_neighbors
+kernel_can_cut(::CoulombSoftCoreBeutler) = true
 
 required_atom_fields(inter::CoulombSoftCoreBeutler) = (:charge, :σ, :ϵ, :λ, :alch_role,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,
@@ -626,6 +629,7 @@ function CoulombSoftCoreGapsys(; cutoff=NoCutoff(), α=0.3, σQ=1.0u"nm", use_ne
 end
 
 use_neighbors(inter::CoulombSoftCoreGapsys) = inter.use_neighbors
+kernel_can_cut(::CoulombSoftCoreGapsys) = true
 
 required_atom_fields(inter::CoulombSoftCoreGapsys) = (:charge, :λ, :alch_role,
             mixing_atom_fields(inter.λ_mixing)...)
@@ -877,6 +881,7 @@ function CoulombReactionField(; dist_cutoff,
 end
 
 use_neighbors(inter::CoulombReactionField) = inter.use_neighbors
+kernel_can_cut(::CoulombReactionField) = true
 
 required_atom_fields(::CoulombReactionField) = (:charge,)
 
@@ -921,12 +926,12 @@ parameter_fields(::Type{<:CoulombReactionField}) =
     r = sqrt(r2)
     inv_r = inv(r)
 
+    rc = cutoff_dist(inter.dist_cutoff)
     if special
         # 1-4 interactions do not use the reaction field approximation
-        krf = inv(inter.dist_cutoff^3) * 0
+        krf = inv(rc^3) * 0
     else
-        krf, _ = reaction_field_constants(inter.dist_cutoff, inter.solvent_dielectric,
-                                          inter.solute_dielectric)
+        krf, _ = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
     end
 
     f = (ke * qi * qj) * (inv_r - 2 * krf * r2) * inv_r^2
@@ -950,13 +955,13 @@ end
     qi, qj = charge(atom_i), charge(atom_j)
     r = sqrt(r2)
 
+    rc = cutoff_dist(inter.dist_cutoff)
     if special
         # 1-4 interactions do not use the reaction field approximation
-        krf = inv(inter.dist_cutoff^3) * 0
-        crf = inv(inter.dist_cutoff) * 0
+        krf = inv(rc^3) * 0
+        crf = inv(rc) * 0
     else
-        krf, crf = reaction_field_constants(inter.dist_cutoff, inter.solvent_dielectric,
-                                            inter.solute_dielectric)
+        krf, crf = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
     end
 
     pe = (ke * qi * qj) * (inv(r) + krf * r2 - crf)
@@ -1051,6 +1056,7 @@ function CoulombReactionFieldScaled(; dist_cutoff,
 end
 
 use_neighbors(inter::CoulombReactionFieldScaled) = inter.use_neighbors
+kernel_can_cut(::CoulombReactionFieldScaled) = true
 
 required_atom_fields(::CoulombReactionFieldScaled) = (:charge, :λ, :alch_role)
 
@@ -1119,17 +1125,17 @@ end
         return zero_pairwise_force(dr, force_units)
     end
 
+    rc = cutoff_dist(inter.dist_cutoff)
     if special
-        krf = inv(inter.dist_cutoff^3) * 0
+        krf = inv(rc^3) * 0
     else
-        krf, _ = reaction_field_constants(inter.dist_cutoff, inter.solvent_dielectric,
-                                          inter.solute_dielectric)
+        krf, _ = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
     end
 
     inv_r = inv(r)
     f = λ * (ke * qij) * (inv_r - 2 * krf * r2) * inv_r^2
-    return special ? within_cutoff(f * inter.weight_special, r, inter.dist_cutoff) * dr :
-                     within_cutoff(f, r, inter.dist_cutoff) * dr
+    f_cut = within_cutoff(special ? f * inter.weight_special : f, r, inter.dist_cutoff)
+    return f_cut * dr
 end
 
 @inline function potential_energy(inter::CoulombReactionFieldScaled,
@@ -1157,12 +1163,12 @@ end
         return zero_pairwise_energy(dr, energy_units)
     end
 
+    rc = cutoff_dist(inter.dist_cutoff)
     if special
-        krf = inv(inter.dist_cutoff^3) * 0
-        crf = inv(inter.dist_cutoff) * 0
+        krf = inv(rc^3) * 0
+        crf = inv(rc) * 0
     else
-        krf, crf = reaction_field_constants(inter.dist_cutoff, inter.solvent_dielectric,
-                                            inter.solute_dielectric)
+        krf, crf = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
     end
 
     pe = λ * (ke * qij) * (inv(r) + krf * r2 - crf)
@@ -1229,6 +1235,7 @@ function CoulombSoftCoreBeutlerReactionField(; dist_cutoff,
 end
 
 use_neighbors(inter::CoulombSoftCoreBeutlerReactionField) = inter.use_neighbors
+kernel_can_cut(::CoulombSoftCoreBeutlerReactionField) = true
 
 required_atom_fields(inter::CoulombSoftCoreBeutlerReactionField) = (:charge, :σ, :ϵ, :λ, :alch_role,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,
@@ -1308,7 +1315,7 @@ end
     if iszero_value(r)
         return zero_pairwise_force(dr, force_units)
     end
-    rc = inter.dist_cutoff
+    rc = cutoff_dist(inter.dist_cutoff)
 
     if special
         krf = inv(rc^3) * zero(T)
@@ -1319,9 +1326,9 @@ end
     if λ >= 1 && λR >= 1
         f = (ke * qij) * (inv(r) - 2 * krf * r2) * inv(r2)
         if special
-            return f * dr * inter.weight_special * (r <= rc)
+            return within_cutoff(f * inter.weight_special, r, inter.dist_cutoff) * dr
         else
-            return f * dr * (r <= rc)
+            return within_cutoff(f, r, inter.dist_cutoff) * dr
         end
     end
 
@@ -1330,9 +1337,9 @@ end
     f = λ * (ke * qij) * (r2^2 / (term * sqrt(cbrt(term))) - 2 * krf)
 
     if special
-        return f * dr * inter.weight_special * (r <= rc)
+        return within_cutoff(f * inter.weight_special, r, inter.dist_cutoff) * dr
     else
-        return f * dr * (r <= rc)
+        return within_cutoff(f, r, inter.dist_cutoff) * dr
     end
 end
 
@@ -1357,7 +1364,7 @@ end
 
     r2 = sum(abs2, dr)
     r = sqrt(r2)
-    rc = inter.dist_cutoff
+    rc = cutoff_dist(inter.dist_cutoff)
 
     if λ >= 1 && λR >= 1
         if iszero_value(r)
@@ -1372,9 +1379,9 @@ end
         end
         pe = (ke * qij) * (inv(r) + krf * r2 - crf)
         if special
-            return pe * inter.weight_special * (r <= rc)
+            return within_cutoff(pe * inter.weight_special, r, inter.dist_cutoff)
         else
-            return pe * (r <= rc)
+            return within_cutoff(pe, r, inter.dist_cutoff)
         end
     end
 
@@ -1396,7 +1403,7 @@ end
             rc,
             special,
         )
-        return special ? pe * inter.weight_special * (r <= rc) : pe * (r <= rc)
+        return within_cutoff(special ? pe * inter.weight_special : pe, r, inter.dist_cutoff)
     end
 
     term = σ6_fac + r2^3
@@ -1404,12 +1411,12 @@ end
 
     if special
         pe = λ * (ke * qij) * inv(R_eff)
-        return pe * inter.weight_special * (r <= rc)
+        return within_cutoff(pe * inter.weight_special, r, inter.dist_cutoff)
     else
         krf, _ = reaction_field_constants(rc, inter.solvent_dielectric, inter.solute_dielectric)
         crf_λ = inv(sqrt(cbrt(inter.α * (1 - λ*λR) * σ6 + rc^6))) + krf * rc^2
         pe = λ * (ke * qij) * (inv(R_eff) + krf * r2 - crf_λ)
-        return pe * (r <= rc)
+        return within_cutoff(pe, r, inter.dist_cutoff)
     end
 end
 
@@ -1468,6 +1475,7 @@ function CoulombSoftCoreGapsysReactionField(; dist_cutoff,
 end
 
 use_neighbors(inter::CoulombSoftCoreGapsysReactionField) = inter.use_neighbors
+kernel_can_cut(::CoulombSoftCoreGapsysReactionField) = true
 
 required_atom_fields(inter::CoulombSoftCoreGapsysReactionField) = (:charge, :λ, :alch_role,
             mixing_atom_fields(inter.λ_mixing)...)
@@ -1544,7 +1552,7 @@ end
         return zero_pairwise_force(dr, force_units)
     end
 
-    rc = inter.dist_cutoff
+    rc = cutoff_dist(inter.dist_cutoff)
 
     if special
         krf = inv(rc^3) * zero(T)
@@ -1555,9 +1563,9 @@ end
     if λ >= 1 && λR >= 1
         f = (ke * qij) * (inv(r) - 2 * krf * r2) * inv(r2)
         if special
-            return f * dr * inter.weight_special * (r <= rc)
+            return within_cutoff(f * inter.weight_special, r, inter.dist_cutoff) * dr
         else
-            return f * dr * (r <= rc)
+            return within_cutoff(f, r, inter.dist_cutoff) * dr
         end
     end
 
@@ -1569,9 +1577,9 @@ end
     end
 
     if special
-        return f * dr * inter.weight_special * (r <= rc)
+        return within_cutoff(f * inter.weight_special, r, inter.dist_cutoff) * dr
     else
-        return f * dr * (r <= rc)
+        return within_cutoff(f, r, inter.dist_cutoff) * dr
     end
 end
 
@@ -1596,7 +1604,7 @@ end
 
     r2 = sum(abs2, dr)
     r = sqrt(r2)
-    rc = inter.dist_cutoff
+    rc = cutoff_dist(inter.dist_cutoff)
 
     if special
         krf = inv(rc^3) * zero(T)
@@ -1611,9 +1619,9 @@ end
         end
         pe = (ke * qij) * (inv(r) + krf * r2 - crf)
         if special
-            return pe * inter.weight_special * (r <= rc)
+            return within_cutoff(pe * inter.weight_special, r, inter.dist_cutoff)
         else
-            return pe * (r <= rc)
+            return within_cutoff(pe, r, inter.dist_cutoff)
         end
     end
 
@@ -1638,9 +1646,9 @@ end
     end
 
     if special
-        return pe * inter.weight_special * (r <= rc)
+        return within_cutoff(pe * inter.weight_special, r, inter.dist_cutoff)
     else
-        return pe * (r <= rc)
+        return within_cutoff(pe, r, inter.dist_cutoff)
     end
 end
 
@@ -1918,6 +1926,7 @@ approximation to the erfc function, given by the `approximate_erfc` argument whe
 uses_approximate_erfc(::CoulombEwald{AE}) where {AE} = AE
 
 use_neighbors(inter::CoulombEwald) = inter.use_neighbors
+kernel_can_cut(::CoulombEwald) = true
 
 required_atom_fields(::CoulombEwald) = (:charge,)
 
@@ -2064,6 +2073,7 @@ function CoulombEwaldScaled(; dist_cutoff, error_tol=0.0005, use_neighbors=true,
 end
 
 use_neighbors(inter::CoulombEwaldScaled) = inter.use_neighbors
+kernel_can_cut(::CoulombEwaldScaled) = true
 
 required_atom_fields(::CoulombEwaldScaled) = (:charge, :λ, :alch_role)
 
@@ -2276,6 +2286,7 @@ function CoulombSoftCoreBeutlerEwald(; dist_cutoff, error_tol=0.0005, α=0.3,
 end
 
 use_neighbors(inter::CoulombSoftCoreBeutlerEwald) = inter.use_neighbors
+kernel_can_cut(::CoulombSoftCoreBeutlerEwald) = true
 
 required_atom_fields(inter::CoulombSoftCoreBeutlerEwald) = (:charge, :σ, :ϵ, :λ, :alch_role,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,
@@ -2363,12 +2374,14 @@ end
     end
 
     if special
-        return radial_force_vector(f_soft, r, dr, force_units) * inter.weight_special * (r <= inter.dist_cutoff)
+        f_cut = within_cutoff(f_soft * inter.weight_special, r, inter.dist_cutoff)
+        return radial_force_vector(f_cut, r, dr, force_units)
     end
 
     erfc_αr, force_screen = softcore_ewald_screen(inter, r)
     f = (f_soft * erfc_αr) + (pe_soft * force_screen)
-    return radial_force_vector(f, r, dr, force_units) * (r <= inter.dist_cutoff)
+    f_cut = within_cutoff(f, r, inter.dist_cutoff)
+    return radial_force_vector(f_cut, r, dr, force_units)
 end
 
 @inline function potential_energy(inter::CoulombSoftCoreBeutlerEwald,
@@ -2413,11 +2426,11 @@ end
     end
 
     if special
-        return pe_soft * inter.weight_special * (r <= inter.dist_cutoff)
+        return within_cutoff(pe_soft * inter.weight_special, r, inter.dist_cutoff)
     end
 
     erfc_αr, _ = softcore_ewald_screen(inter, r)
-    return pe_soft * erfc_αr * (r <= inter.dist_cutoff)
+    return within_cutoff(pe_soft * erfc_αr, r, inter.dist_cutoff)
 end
 
 @doc raw"""
@@ -2485,6 +2498,7 @@ function CoulombSoftCoreGapsysEwald(; dist_cutoff, error_tol=0.0005, α=0.3,
 end
 
 use_neighbors(inter::CoulombSoftCoreGapsysEwald) = inter.use_neighbors
+kernel_can_cut(::CoulombSoftCoreGapsysEwald) = true
 
 required_atom_fields(inter::CoulombSoftCoreGapsysEwald) = (:charge, :λ, :alch_role,
             mixing_atom_fields(inter.λ_mixing)...)
@@ -2535,6 +2549,8 @@ for IT in (:CoulombEwald, :CoulombEwaldScaled, :CoulombSoftCoreBeutlerEwald,
                         Val(fieldcount(typeof(inter))))
         return $IT(fields..., Val(uses_approximate_erfc(inter)))
     end
+
+    @eval constructor_args(inter::$IT) = (Val(uses_approximate_erfc(inter)),)
 end
 
 function to_lambda_function(inter::CoulombEwald, ::GapsysSoftCore; α=0.3, σQ=1.0u"nm", λ_mixing=MinimumMixing(), 
@@ -2588,12 +2604,14 @@ end
     end
 
     if special
-        return radial_force_vector(f_soft, r, dr, force_units) * inter.weight_special * (r <= inter.dist_cutoff)
+        f_cut = within_cutoff(f_soft * inter.weight_special, r, inter.dist_cutoff)
+        return radial_force_vector(f_cut, r, dr, force_units)
     end
 
     erfc_αr, force_screen = softcore_ewald_screen(inter, r)
     f = (f_soft * erfc_αr) + (pe_soft * force_screen)
-    return radial_force_vector(f, r, dr, force_units) * (r <= inter.dist_cutoff)
+    f_cut = within_cutoff(f, r, inter.dist_cutoff)
+    return radial_force_vector(f_cut, r, dr, force_units)
 end
 
 @inline function potential_energy(inter::CoulombSoftCoreGapsysEwald,
@@ -2645,11 +2663,11 @@ end
     end
 
     if special
-        return pe_soft * inter.weight_special * (r <= inter.dist_cutoff)
+        return within_cutoff(pe_soft * inter.weight_special, r, inter.dist_cutoff)
     end
 
     erfc_αr, _ = softcore_ewald_screen(inter, r)
-    return pe_soft * erfc_αr * (r <= inter.dist_cutoff)
+    return within_cutoff(pe_soft * erfc_αr, r, inter.dist_cutoff)
 end
 
 @doc raw"""
@@ -2677,6 +2695,7 @@ where ``\kappa`` is `kappa`, the inverse of the screening length.
 end
 
 use_neighbors(inter::Yukawa) = inter.use_neighbors
+kernel_can_cut(::Yukawa) = true
 
 required_atom_fields(::Yukawa) = (:charge,)
 

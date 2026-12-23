@@ -43,6 +43,7 @@ function Mie(;
 end
 
 use_neighbors(inter::Mie) = inter.use_neighbors
+kernel_can_cut(::Mie) = true
 only_mixes_σϵ(::Mie) = true
 
 required_atom_fields(inter::Mie) = (:σ, :ϵ, :λ,

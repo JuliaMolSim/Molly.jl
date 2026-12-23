@@ -44,6 +44,7 @@ when the long-range correction to the potential energy is required.
 end
 
 use_neighbors(inter::LennardJones) = inter.use_neighbors
+kernel_can_cut(::LennardJones) = true
 only_mixes_σϵ(::LennardJones) = true
 
 required_atom_fields(inter::LennardJones) = (:σ, :ϵ, :λ,
@@ -768,6 +769,7 @@ between the end states instead.
 end
 
 use_neighbors(inter::LennardJonesScaled) = inter.use_neighbors
+kernel_can_cut(::LennardJonesScaled) = true
 
 required_atom_fields(inter::LennardJonesScaled) = (:σ, :ϵ, :λ, :alch_role,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,
@@ -928,6 +930,7 @@ the interaction is turned off.
 end
 
 use_neighbors(inter::LennardJonesSoftCoreBeutler) = inter.use_neighbors
+kernel_can_cut(::LennardJonesSoftCoreBeutler) = true
 
 required_atom_fields(inter::LennardJonesSoftCoreBeutler) = (:σ, :ϵ, :λ, :alch_role,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,
@@ -1170,6 +1173,7 @@ the interaction is turned off.
 end
 
 use_neighbors(inter::LennardJonesSoftCoreGapsys) = inter.use_neighbors
+kernel_can_cut(::LennardJonesSoftCoreGapsys) = true
 
 required_atom_fields(inter::LennardJonesSoftCoreGapsys) = (:σ, :ϵ, :λ, :alch_role,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,
@@ -1410,6 +1414,7 @@ If ``\lambda_{ij}`` is 1 this gives the standard [`LennardJones`](@ref) potentia
 end
 
 use_neighbors(inter::AshbaughHatch) = inter.use_neighbors
+kernel_can_cut(::AshbaughHatch) = true
 
 required_atom_fields(inter::AshbaughHatch) = (:σ, :ϵ, :λ,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,

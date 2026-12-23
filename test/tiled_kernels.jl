@@ -10,6 +10,34 @@ end
 
 Molly.ϵ_mixing(::Molly.GeometricMixing, a::MeanϵAtom, b::MeanϵAtom, args...) = (a.ϵ + b.ϵ) / 2
 
+# It cannot be evaluated past the cutoff or for the excluded pairs (1, 2), (3, 4), ...
+struct ThrowingInter{C} <: PairwiseInteraction
+    cutoff::C
+end
+
+function Molly.force(inter::ThrowingInter, dr, atom_i, atom_j, args...)
+    r, r_cut = norm(dr), inter.cutoff.dist_cutoff
+    r > r_cut && error("pair past the cutoff")
+    (atom_i.index + 1) ÷ 2 == (atom_j.index + 1) ÷ 2 && error("excluded pair")
+    return (r - r_cut) * dr
+end
+
+# Its force does not apply the cutoff
+struct IgnoresCutoffInter{C} <: PairwiseInteraction
+    cutoff::C
+end
+
+Molly.force(::IgnoresCutoffInter, dr, args...) = dr
+
+# A custom cutoff with its own method of `force_cutoff` and `pe_cutoff`, which halves the
+#   force and energy and applies no cutoff
+struct HalvingCutoff{D} <: Molly.AbstractCutoff{1}
+    dist_cutoff::D
+end
+
+Molly.force_cutoff(::HalvingCutoff, inter, r, params) = Molly.pairwise_force(inter, r, params) / 2
+Molly.pe_cutoff(::HalvingCutoff, inter, r, params) = Molly.pairwise_pe(inter, r, params) / 2
+
 @testset "Tiled GPUNeighborFinder kernels" begin
     # The tiled kernels of GPUNeighborFinder are KernelAbstractions/KernelInterface kernels,
     #   so they run on every GPU backend that supports them and also with `Array`s on the
@@ -346,6 +374,23 @@ Molly.ϵ_mixing(::Molly.GeometricMixing, a::MeanϵAtom, b::MeanϵAtom, args...) 
         end
     end
 
+    # Interactions that do not apply their cutoff themselves are zero past it as well
+    for AT in filter(AT -> AT <: AbstractGPUArray, tiled_array_types)
+        n_atoms, r_cut, boundary = 100, 1.0, CubicBoundary(3.0)
+        coords = place_atoms(n_atoms, boundary; min_dist=0.1)
+        sys = System(atoms=to_device([Atom(index=i, mass=10.0) for i in 1:n_atoms], AT),
+                     coords=to_device(coords, AT), boundary=boundary,
+                     pairwise_inters=(IgnoresCutoffInter(DistanceCutoff(r_cut)),),
+                     neighbor_finder=GPUNeighborFinder(n_atoms=n_atoms, dist_cutoff=1.2,
+                                                       array_type=AT),
+                     force_units=NoUnits, energy_units=NoUnits)
+        fs_ref = map(coords) do c_i
+            sum(dr -> (sum(abs2, dr) <= r_cut^2 ? -dr : zero(dr)),
+                vector(c_i, c_j, boundary) for c_j in coords)
+        end
+        @test maximum(norm.(from_device(forces(sys)) .- fs_ref)) < 1e-10
+    end
+
     # Interactions can also be given as a named tuple
     for AT in tiled_array_types
         n_atoms, r_cut, boundary = 100, 1.0, CubicBoundary(3.0)
@@ -368,7 +413,7 @@ Molly.ϵ_mixing(::Molly.GeometricMixing, a::MeanϵAtom, b::MeanϵAtom, args...) 
         @test potential_energy(sys_named) ≈ potential_energy(sys_tuple)
     end
 
-    # Interactions given with a keyword argument
+    # Cutoffs that differ, custom cutoffs and interactions given with a keyword argument
     for AT in filter(AT -> AT <: AbstractGPUArray, tiled_array_types)
         n_atoms, boundary = 100, CubicBoundary(3.0)
         coords = place_atoms(n_atoms, boundary; min_dist=0.2)
@@ -383,10 +428,19 @@ Molly.ϵ_mixing(::Molly.GeometricMixing, a::MeanϵAtom, b::MeanϵAtom, args...) 
                           pairwise_inters=inters, neighbor_finder=nf, force_units=NoUnits,
                           energy_units=NoUnits)
         end
-        lj = LennardJones(cutoff=DistanceCutoff(1.0))
+        lj, lj_short = LennardJones(cutoff=DistanceCutoff(1.0)),
+                       LennardJones(cutoff=DistanceCutoff(0.8))
+        lj_halved = LennardJones(cutoff=HalvingCutoff(1.0))
         lj_geometric = LennardJones(cutoff=DistanceCutoff(1.0),
                                     σ_mixing=Molly.GeometricMixing())
         rf = CoulombReactionField(dist_cutoff=1.0, coulomb_const=138.935458)
+        for inters in ((lj,), (lj_short, rf), (lj_halved,), (lj_halved, rf))
+            sys_cpu, sys_gpu = tile_sys(inters, Array), tile_sys(inters, AT)
+            @test maximum(norm.(from_device(forces(sys_gpu)) .- forces(sys_cpu))) < 1e-9
+            @test potential_energy(sys_gpu) ≈ potential_energy(sys_cpu)
+        end
+        @test from_device(forces(tile_sys((lj_halved,), AT))) ≈
+                                        from_device(forces(tile_sys((lj,), AT))) ./ 2
         # The atoms are stored for Lorentz mixing
         sys_gpu, sys_geometric = tile_sys((lj, rf), AT), tile_sys((lj_geometric,), AT)
         @test from_device(forces(sys_gpu; pairwise_inters=(lj_geometric,))) ≈
@@ -454,5 +508,28 @@ Molly.ϵ_mixing(::Molly.GeometricMixing, a::MeanϵAtom, b::MeanϵAtom, args...) 
         buffers_charged = Molly.init_buffers_gpu(zero_ϵ_sys(0.2f0, (lj, rf), AT), 1)
         @test  Molly.drops_lj_shortcut(buffers_charged, (lj, rf))
         @test !Molly.drops_lj_shortcut(buffers_charged, (lj,))
+    end
+
+    # Custom interactions are only evaluated for the pairs that count
+    for AT in filter(AT -> AT <: AbstractGPUArray, tiled_array_types)
+        n_atoms, boundary = 100, CubicBoundary(3.0)
+        coords = place_atoms(n_atoms, boundary; min_dist=0.2)
+        atoms = [Atom(index=i, mass=10.0, σ=0.2, ϵ=0.2) for i in 1:n_atoms]
+        excluded_pairs = [(i, i + 1) for i in 1:2:n_atoms]
+        custom, lj = ThrowingInter(DistanceCutoff(1.0)), LennardJones(cutoff=DistanceCutoff(1.0))
+        for inters in ((custom,), (lj, custom))
+            sys_cpu = System(atoms=atoms, coords=coords, boundary=boundary,
+                             pairwise_inters=inters,
+                             neighbor_finder=DistanceNeighborFinder(n_atoms=n_atoms,
+                                        dist_cutoff=1.0, excluded_pairs=excluded_pairs),
+                             force_units=NoUnits, energy_units=NoUnits)
+            sys_gpu = System(atoms=to_device(atoms, AT), coords=to_device(coords, AT),
+                             boundary=boundary, pairwise_inters=inters,
+                             neighbor_finder=GPUNeighborFinder(n_atoms=n_atoms,
+                                        dist_cutoff=1.0, excluded_pairs=excluded_pairs,
+                                        array_type=AT),
+                             force_units=NoUnits, energy_units=NoUnits)
+            @test maximum(norm.(from_device(forces(sys_gpu)) .- forces(sys_cpu))) < 1e-9
+        end
     end
 end

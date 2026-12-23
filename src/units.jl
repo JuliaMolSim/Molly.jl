@@ -116,8 +116,11 @@ end
 function replace_fields(x::X, new_fields::NamedTuple) where X
     # `ntuple` instead of a generator keeps the type of the result known
     fields = NamedTuple{fieldnames(X)}(ntuple(i -> getfield(x, i), Val(fieldcount(X))))
-    return X.name.wrapper(merge(fields, new_fields)...)
+    return X.name.wrapper(merge(fields, new_fields)..., constructor_args(x)...)
 end
+
+# What the constructor takes after the fields, for type parameters that no field has
+constructor_args(x) = ()
 
 # The fields of a struct whose type does not follow the float type of the system, such as a
 # particle count kept in Float64: the default constructor requires that field's own type

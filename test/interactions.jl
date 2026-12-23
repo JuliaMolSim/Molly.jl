@@ -125,6 +125,60 @@
         @test Molly.reads_tile_atoms(inter, Molly.LorentzMixing) == can_read
     end
 
+    # An interaction as a tiled kernel with the squared cutoff `r_cut2` evaluates it
+    function tile_inter(inter, r_cut2)
+        cuts = Molly.kernel_cuts((inter,), Val(r_cut2))
+        return only(Molly.tile_interactions((inter,), Val(true), cuts))
+    end
+
+    # The tiled kernels leave out the cutoff test of interactions that reach their own cutoff,
+    #   with the same results for pairs within the cutoff
+    r_cut = 0.35u"nm"
+    for cutoff in (DistanceCutoff(r_cut), ShiftedPotentialCutoff(r_cut),
+                   ShiftedForceCutoff(r_cut), CubicSplineCutoff(0.25u"nm", r_cut),
+                   PolynomialCutoff(0.25u"nm", r_cut))
+        lj = LennardJones(cutoff=cutoff)
+        lj_tile = tile_inter(lj, r_cut^2)
+        @test lj_tile.cutoff isa Molly.KernelCutoff
+        @test tile_inter(lj, (0.3u"nm")^2).cutoff isa Molly.KernelCutoff
+        @test tile_inter(lj, (0.4u"nm")^2).cutoff === cutoff
+        for dr in (SVector(0.2, 0.0, 0.0)u"nm", dr12)
+            @test force(lj_tile, dr, a1, a2) == force(lj, dr, a1, a2)
+            @test potential_energy(lj_tile, dr, a1, a2) == potential_energy(lj, dr, a1, a2)
+        end
+    end
+    inter_kwargs(I) = (;)
+    inter_kwargs(::Type{Mie}) = (m=6, n=12)
+    inter_kwargs(::Type{<:Union{DoubleExponential, DoubleExponentialSoftCore}}) = dexp_kwargs
+    cutoff_types = (LennardJones, Molly.LennardJonesScaled, LennardJonesSoftCoreBeutler,
+                    LennardJonesSoftCoreGapsys, AshbaughHatch, SoftSphere, Mie, Buckingham,
+                    DoubleExponential, DoubleExponentialSoftCore, Coulomb,
+                    Molly.CoulombScaled, CoulombSoftCoreBeutler, CoulombSoftCoreGapsys,
+                    Yukawa, Gravity)
+    rf_types = (CoulombReactionField, Molly.CoulombReactionFieldScaled,
+                CoulombSoftCoreBeutlerReactionField, CoulombSoftCoreGapsysReactionField)
+    ewald_types = (CoulombEwald, Molly.CoulombEwaldScaled, CoulombSoftCoreBeutlerEwald,
+                   CoulombSoftCoreGapsysEwald)
+    for inter in (
+            (I(; inter_kwargs(I)..., cutoff=DistanceCutoff(r_cut)) for I in cutoff_types)...,
+            (I(dist_cutoff=r_cut, solute_dielectric=2.0) for I in rf_types)...,
+            (I(dist_cutoff=r_cut, approximate_erfc=approx) for approx in (false, true)
+                                                           for I in ewald_types)...,
+        )
+        field = (hasproperty(inter, :cutoff) ? :cutoff : :dist_cutoff)
+        inter_tile = tile_inter(inter, r_cut^2)
+        @test getproperty(inter_tile, field) isa Molly.KernelCutoff
+        @test getproperty(tile_inter(inter, (0.4u"nm")^2), field) ===
+                                                                    getproperty(inter, field)
+        inter isa Union{Buckingham, Gravity} && continue # Need other atoms or units
+        for special in (false, true)
+            @test force(inter_tile, dr12, a1, a2, u"kJ * mol^-1 * nm^-1", special) ==
+                  force(inter, dr12, a1, a2, u"kJ * mol^-1 * nm^-1", special)
+            @test potential_energy(inter_tile, dr12, a1, a2, u"kJ * mol^-1", special) ==
+                  potential_energy(inter, dr12, a1, a2, u"kJ * mol^-1", special)
+        end
+    end
+
     @test  use_neighbors(LennardJones())
     @test !use_neighbors(LennardJones(use_neighbors=false))
     @test  use_neighbors(DoubleExponential(; dexp_kwargs...))
