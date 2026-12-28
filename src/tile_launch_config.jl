@@ -304,7 +304,8 @@ function autotune_force_block_y!(buffers, sys::System{D, <:Any, T, TH}, pairwise
     tile_paired(backend, tile_sub_group_width(backend)) && return 1
     uses_vel = any_uses_velocity(pairwise_inters)
     candidates = autotune_block_y_candidates(AUTOTUNE_FORCE_BLOCK_Y_CANDIDATES,
-        by -> force_kernel_localmem(buffers, Val(D), T, uses_vel, by, pairwise_inters),
+        by -> force_kernel_localmem(buffers, launch_atom_type(buffers, sys, pairwise_inters),
+                                    Val(D), T, uses_vel, by, pairwise_inters),
         max_tile_localmem(backend))
     buffers.num_pairs == 0 && return first(candidates)
 
@@ -342,7 +343,8 @@ function autotune_energy_block_y!(buffers, sys::System{D, <:Any, T, TH}, pairwis
     tile_paired(backend, tile_sub_group_width(backend)) && return 1
     uses_vel = any_uses_velocity(pairwise_inters)
     candidates = autotune_block_y_candidates(AUTOTUNE_ENERGY_BLOCK_Y_CANDIDATES,
-        by -> energy_kernel_localmem(buffers, uses_vel, by, pairwise_inters),
+        by -> energy_kernel_localmem(buffers, launch_atom_type(buffers, sys, pairwise_inters),
+                                     uses_vel, by, pairwise_inters),
         max_tile_localmem(backend))
     buffers.num_pairs == 0 && return first(candidates)
 

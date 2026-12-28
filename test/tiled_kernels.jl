@@ -456,6 +456,12 @@ Molly.pe_cutoff(::HalvingCutoff, inter, r, params) = Molly.pairwise_pe(inter, r,
                                         from_device(forces(sys_geometric))
         @test potential_energy(sys_gpu; pairwise_inters=(lj_geometric,)) ≈
                                         potential_energy(sys_geometric)
+        # An interaction that reads a field the stored atoms don't hold reads the system's atoms
+        gravity = Gravity(cutoff=DistanceCutoff(1.0), G=1.0)
+        @test from_device(forces(sys_gpu; pairwise_inters=(lj, gravity))) ≈
+                                        forces(tile_sys((lj, gravity), Array))
+        @test potential_energy(sys_gpu; pairwise_inters=(lj, gravity)) ≈
+                                        potential_energy(tile_sys((lj, gravity), Array))
     end
 
     # λ is listed for mixing rules and shortcuts that are not built in, as they can read it

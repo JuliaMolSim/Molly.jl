@@ -361,15 +361,15 @@ end
 
 # Local memory (bytes) of force_kernel!: the staged j coords/atoms/velocities, the forces
 #   on the j atoms are passed with shuffles
-function force_kernel_localmem(buffers, ::Val{D}, ::Type{T}, uses_vel::Bool,
+function force_kernel_localmem(buffers, A, ::Val{D}, ::Type{T}, uses_vel::Bool,
                                block_y::Integer, pairwise_inters) where {D, T}
-    return energy_kernel_localmem(buffers, uses_vel, block_y, pairwise_inters)
+    return energy_kernel_localmem(buffers, A, uses_vel, block_y, pairwise_inters)
 end
 
-# Local memory (bytes) of energy_kernel!: the staged j coords/atoms (and velocities)
-function energy_kernel_localmem(buffers, uses_vel::Bool, block_y::Integer, pairwise_inters)
+# Local memory (bytes) of energy_kernel!: the staged j coords/atoms (and velocities), for atoms
+#   of type `A`, see `launch_atom_type`
+function energy_kernel_localmem(buffers, A, uses_vel::Bool, block_y::Integer, pairwise_inters)
     nslot = TILE_WIDTH * block_y
-    A = eltype(buffers.atoms_reordered)
     P = atom_payload_type(A, resolved_atom_shuffle_syms(pairwise_inters, A))
     JT = JStage{eltype(buffers.coords_reordered), P}
     bytes = nslot * sizeof(JT)
@@ -408,7 +408,8 @@ function force_block_y(sys, buffers, pairwise_inters)
     block_y = something(block_y_override, DEFAULT_BLOCK_Y)
     D, T = length(eltype(sys.coords)), float_type(sys)
     uses_vel = any_uses_velocity(pairwise_inters)
-    return clamp_block_y(block_y, by -> force_kernel_localmem(buffers, Val(D), T, uses_vel,
+    A = launch_atom_type(buffers, sys, pairwise_inters)
+    return clamp_block_y(block_y, by -> force_kernel_localmem(buffers, A, Val(D), T, uses_vel,
                                                               by, pairwise_inters),
                          max_tile_localmem(get_backend(sys.coords)))
 end
@@ -429,7 +430,8 @@ function energy_block_y(sys, buffers, pairwise_inters)
     block_y_override === nothing || validate_block_y("MOLLY_TILE_ENERGY_BLOCK_Y", block_y_override)
     block_y = something(block_y_override, DEFAULT_BLOCK_Y)
     uses_vel = any_uses_velocity(pairwise_inters)
-    return clamp_block_y(block_y, by -> energy_kernel_localmem(buffers, uses_vel, by,
+    A = launch_atom_type(buffers, sys, pairwise_inters)
+    return clamp_block_y(block_y, by -> energy_kernel_localmem(buffers, A, uses_vel, by,
                                                                pairwise_inters),
                          max_tile_localmem(get_backend(sys.coords)))
 end
@@ -1590,12 +1592,20 @@ function tile_interactions(inters, drop_shortcut, cuts)
     return map((inter, cut) -> tile_interaction(inter, drop_shortcut, cut), inters, cuts)
 end
 
-# The type of the reordered atoms: `TileLJAtom` if all interactions can read it, and one does
+# The type of the reordered atoms: `TileLJAtom` if all interactions can read it, and one does.
+#   It stores `index`, `atom_type`, `mass`, `λ` and `alch_role` only if an interaction reads them.
 tile_atom_type(inters, A) = A
-function tile_atom_type(inters, A::Type{<:Atom{<:Any, <:Any, <:Any, <:Number, <:Number}})
+function tile_atom_type(inters, A::Type{<:Atom{T, M, <:Any, <:Number, <:Number, L}}) where {
+                                                                                    T, M, L}
     any(reads_σϵ, inters) || return A
     for S in (LorentzMixing, GeometricMixing)
-        all(inter -> reads_tile_atoms(inter, S), inters) && return TileLJAtom{S}
+        all(inter -> reads_tile_atoms(inter, S), inters) || continue
+        # All interactions list their fields here
+        reads(f) = any(inter -> f in required_atom_fields(inter), inters)
+        T_t, M_t, L_t = (reads(:atom_type) ? T : Nothing), (reads(:mass) ? M : Nothing),
+                        (reads(:λ) ? L : Nothing)
+        I_t, R_t = (reads(:index) ? Int32 : Nothing), (reads(:alch_role) ? Int32 : Nothing)
+        return TileLJAtom{S, T_t, M_t, C, P, E, L_t, I_t, R_t} where {C, P, E}
     end
     return A
 end
@@ -1620,12 +1630,27 @@ tile_atoms(::Type{A}, atoms) where A = map(atom -> tile_atom(A, atom), atoms)
 # The reordered atoms for the interactions given, which can be others than those of the system
 #   and then may not be able to read the `TileLJAtom`s
 function launch_atoms(buffers, sys, inters)
-    return launch_atoms(eltype(buffers.atoms_reordered), buffers, sys, inters)
+    reads_stored = reads_stored_atoms(eltype(buffers.atoms_reordered), inters)
+    return (reads_stored ? buffers.atoms_reordered : sys.atoms[buffers.reorder_seq])
 end
-launch_atoms(A, buffers, sys, inters) = buffers.atoms_reordered
-function launch_atoms(::Type{<:TileLJAtom{S}}, buffers, sys, inters) where S
-    all(inter -> reads_tile_atoms(inter, S), inters) && return buffers.atoms_reordered
-    return sys.atoms[buffers.reorder_seq]
+
+# The type of the atoms that `launch_atoms` gives, without copying them
+function launch_atom_type(buffers, sys, inters)
+    A = eltype(buffers.atoms_reordered)
+    return (reads_stored_atoms(A, inters) ? A : eltype(sys.atoms))
+end
+
+reads_stored_atoms(A, inters) = true
+function reads_stored_atoms(A::Type{<:TileLJAtom{S}}, inters) where S
+    return all(inters) do inter
+        reads_tile_atoms(inter, S) && all(f -> stores_field(A, f), required_atom_fields(inter))
+    end
+end
+
+# Whether `TileLJAtom`s of type `A` store the field `f` of `Atom`
+function stores_field(A, f)
+    f_tile = (f === :σ ? :σ_part : f === :ϵ ? :sqrt_ϵ : f)
+    return hasfield(A, f_tile) && fieldtype(A, f_tile) !== Nothing
 end
 
 #=

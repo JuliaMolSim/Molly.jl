@@ -82,7 +82,7 @@
         atom_type_ta = typeof(Atom(charge=0.1, σ=0.3l_unit, ϵ=0.2e_unit))
         tile_type = Molly.tile_atom_type((lj_ta, CoulombEwald(dist_cutoff=0.35l_unit)),
                                          atom_type_ta)
-        @test tile_type == Molly.TileLJAtom{typeof(σ_mix)}
+        @test tile_type <: Molly.TileLJAtom{typeof(σ_mix)}
         lj_ta_tile = Molly.tile_interaction(lj_ta)
         for (σ_a, ϵ_a) in ((0.3, 0.2), (0.0, 0.2), (0.3, 0.0)),
                 (σ_b, ϵ_b) in ((0.25, 0.3), (0.0, 0.3))
@@ -91,7 +91,9 @@
             tile_a = Molly.tile_atom(tile_type, atom_a)
             tile_b = Molly.tile_atom(tile_type, atom_b)
             @test tile_a isa tile_type
-            @test sizeof(tile_a) == sizeof(atom_a)
+            # Without atom type, mass and λ, which no interaction reads
+            @test all(f -> fieldtype(typeof(tile_a), f) === Nothing, (:index, :atom_type, :mass, :λ, :alch_role))
+            @test sizeof(tile_a) < sizeof(atom_a)
             for dr_ab in (SVector(0.3, 0.0, 0.0) * l_unit, SVector(0.1, 0.2, 0.15) * l_unit)
                 @test isapprox(ustrip.(force(lj_ta_tile, dr_ab, tile_a, tile_b)),
                                ustrip.(force(lj_ta, dr_ab, atom_a, atom_b));
@@ -123,6 +125,13 @@
                               (DoubleExponential(; dexp_kwargs...), false),
                               (LennardJones(σ_mixing=Molly.GeometricMixing()), false))
         @test Molly.reads_tile_atoms(inter, Molly.LorentzMixing) == can_read
+    end
+    # Fields other than σ, ϵ and charge are stored if an interaction reads them
+    for (inter, field) in ((Gravity(), :mass), (Molly.CoulombScaled(), :λ),
+                           (Molly.CoulombScaled(), :alch_role), (DPDInteraction(), :index))
+        A = Molly.tile_atom_type((lj_ta_ref, inter), atom_type_f64)
+        @test Molly.stores_field(A, field) && !Molly.stores_field(A, :atom_type)
+        @test !Molly.stores_field(Molly.tile_atom_type((lj_ta_ref,), atom_type_f64), field)
     end
 
     # An interaction as a tiled kernel with the squared cutoff `r_cut2` evaluates it
