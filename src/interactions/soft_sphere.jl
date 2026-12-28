@@ -23,7 +23,8 @@ use_neighbors(inter::SoftSphere) = inter.use_neighbors
 kernel_can_cut(::SoftSphere) = true
 only_mixes_σϵ(::SoftSphere) = true
 
-required_atom_fields(inter::SoftSphere) = (:σ, :ϵ, :λ,
+required_atom_fields(inter::SoftSphere) = (:σ, :ϵ,
+            λ_unless_ignored(inter.shortcut, inter.σ_mixing, inter.ϵ_mixing)...,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...)
 
 function Base.zero(ss::SoftSphere)

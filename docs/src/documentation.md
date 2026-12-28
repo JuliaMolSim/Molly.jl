@@ -1022,7 +1022,7 @@ Custom atom types can be used just as effectively, and are the way to provide pe
 A custom atom type needs to have:
 - The mass, either as a `mass` field or by defining a method for [`mass`](@ref).
 - The charge, either as a `charge` field or by defining a method for [`charge`](@ref). Only required by interactions that use charges.
-- A field for every other atom parameter read by the interactions in the system. `Molly.required_atom_fields(inter)` gives these for a built-in interaction, for example `(:σ, :ϵ, :λ)` for [`LennardJones`](@ref) and `(:charge,)` for [`Coulomb`](@ref).
+- A field for every other atom parameter read by the interactions in the system. `Molly.required_atom_fields(inter)` gives these for a built-in interaction, for example `(:σ, :ϵ)` for [`LennardJones`](@ref) and `(:charge,)` for [`Coulomb`](@ref).
 
 For example, an atom type that works with [`LennardJones`](@ref) and [`Coulomb`](@ref) and carries an extra property:
 ```julia

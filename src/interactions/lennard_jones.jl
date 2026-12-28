@@ -47,7 +47,8 @@ use_neighbors(inter::LennardJones) = inter.use_neighbors
 kernel_can_cut(::LennardJones) = true
 only_mixes_σϵ(::LennardJones) = true
 
-required_atom_fields(inter::LennardJones) = (:σ, :ϵ, :λ,
+required_atom_fields(inter::LennardJones) = (:σ, :ϵ,
+            λ_unless_ignored(inter.shortcut, inter.σ_mixing, inter.ϵ_mixing)...,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...)
 
 function Base.zero(lj::LennardJones{C, H, S, E, W}) where {C, H, S, E, W}
@@ -112,6 +113,8 @@ only_mixes_σϵ(inter) = false
 # The tiled kernels drop `LJZeroShortcut`, as its branch saves no time there. A zero ϵ gives
 #   zero force anyway, and this mixing makes ϵ zero for atoms with σ = 0.
 struct ZeroσGeometricMixing end
+
+ignores_λ(::ZeroσGeometricMixing) = true
 
 function ϵ_mixing(::ZeroσGeometricMixing, atom_i, atom_j, args...)
     return xy_mixing(GeometricMixing(), ϵ_or_zero(atom_i), ϵ_or_zero(atom_j), args...)

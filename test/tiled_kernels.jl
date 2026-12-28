@@ -1,3 +1,12 @@
+# A σ mixing and a shortcut that read λ, which `LennardJones` then lists
+struct λσMixing end
+
+Molly.σ_mixing(::λσMixing, a, b, args...) = (a.σ * a.λ + b.σ * b.λ) / 2
+
+struct λShortcut end
+
+Molly.shortcut_pair(::λShortcut, a, b, args...) = iszero(a.λ) || iszero(b.λ)
+
 # An atom type with its own mixing of ϵ
 struct MeanϵAtom{T}
     index::Int32
@@ -447,6 +456,35 @@ Molly.pe_cutoff(::HalvingCutoff, inter, r, params) = Molly.pairwise_pe(inter, r,
                                         from_device(forces(sys_geometric))
         @test potential_energy(sys_gpu; pairwise_inters=(lj_geometric,)) ≈
                                         potential_energy(sys_geometric)
+    end
+
+    # λ is listed for mixing rules and shortcuts that are not built in, as they can read it
+    @test Molly.required_atom_fields(LennardJones()) == (:σ, :ϵ)
+    exception = Molly.MixingException(λσMixing(), Molly.ExceptionList(Dict((1, 2) => 0.3)))
+    for inter in (LennardJones(σ_mixing=λσMixing()), LennardJones(shortcut=λShortcut()),
+                  LennardJones(σ_mixing=exception), Mie(m=6, n=12, σ_mixing=λσMixing()))
+        @test :λ in Molly.required_atom_fields(inter)
+    end
+    for AT in filter(AT -> AT <: AbstractGPUArray, tiled_array_types)
+        n_atoms, boundary = 100, CubicBoundary(3.0)
+        coords = place_atoms(n_atoms, boundary; min_dist=0.2)
+        atoms = [Atom(index=i, mass=10.0, charge=0.0, σ=0.2, ϵ=0.2, λ=(i % 4) / 3)
+                 for i in 1:n_atoms]
+        for inter in (LennardJones(cutoff=DistanceCutoff(1.0), σ_mixing=λσMixing()),
+                      LennardJones(cutoff=DistanceCutoff(1.0), shortcut=λShortcut()))
+            sys_cpu = System(atoms=atoms, coords=coords, boundary=boundary,
+                             pairwise_inters=(inter,),
+                             neighbor_finder=DistanceNeighborFinder(n_atoms=n_atoms,
+                                                                    dist_cutoff=1.0),
+                             force_units=NoUnits, energy_units=NoUnits)
+            sys_gpu = System(atoms=to_device(atoms, AT), coords=to_device(coords, AT),
+                             boundary=boundary, pairwise_inters=(inter,),
+                             neighbor_finder=GPUNeighborFinder(n_atoms=n_atoms,
+                                                               dist_cutoff=1.0, array_type=AT),
+                             force_units=NoUnits, energy_units=NoUnits)
+            @test maximum(norm.(from_device(forces(sys_gpu)) .- forces(sys_cpu))) < 1e-9
+            @test potential_energy(sys_gpu) ≈ potential_energy(sys_cpu)
+        end
     end
 
     # Own mixing rules of an atom type are used, also for atoms with ϵ = 0
