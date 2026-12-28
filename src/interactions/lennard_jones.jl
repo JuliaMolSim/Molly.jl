@@ -151,18 +151,17 @@ tile_σ_part(::Type{GeometricMixing}, σ) = sqrt(abs(σ))
 
 # `atom` as an atom of the given type, see `tile_atom_type`
 tile_atom(::Type, atom) = atom
-function tile_atom(A::Type{<:TileLJAtom{S}}, atom::Atom) where S
+function tile_atom(A::Type{<:TileLJAtom{S}}, atom) where S
     σ_part, sqrt_ϵ = tile_σ_part(S, atom.σ), sqrt(abs(ϵ_or_zero(atom)))
-    index, alch_role = stored(A, :index, atom.index), stored(A, :alch_role, atom.alch_role)
-    atom_type, mass, λ = stored(A, :atom_type, atom.atom_type), stored(A, :mass, atom.mass),
-                         stored(A, :λ, atom.λ)
+    index, alch_role = stored(A, :index, atom), stored(A, :alch_role, atom)
+    atom_type, mass, λ = stored(A, :atom_type, atom), stored(A, :mass, atom), stored(A, :λ, atom)
     return TileLJAtom{S, typeof(atom_type), typeof(mass), typeof(atom.charge), typeof(σ_part),
                       typeof(sqrt_ϵ), typeof(λ), typeof(index), typeof(alch_role)}(
                 index, atom_type, mass, atom.charge, σ_part, sqrt_ϵ, λ, alch_role)
 end
 
-# `x`, or `nothing` if the atoms of type `A` don't store the field `f`
-stored(A, f, x) = (fieldtype(A, f) === Nothing ? nothing : x)
+# The field `f` of `atom`, or `nothing` if the atoms of type `A` don't store it
+@inline stored(A, f, atom) = (fieldtype(A, f) === Nothing ? nothing : getproperty(atom, f))
 
 σ_mixing(::LorentzMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.σ_part + b.σ_part
 σ_mixing(::GeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.σ_part * b.σ_part

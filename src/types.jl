@@ -703,6 +703,12 @@ struct Atom{T, M, C, S, E, L} # With Float32 numeric fields this fits into 32 by
     alch_role::Int32
 end
 
+# Whether atoms of type `A` can be used like `Atom` in the tiled kernels: they have the fields
+#   `σ`, `ϵ` and `charge` with the same meaning, and `σ_mixing` and `ϵ_mixing` have no own
+#   methods for them
+mixes_like_atom(A) = false
+mixes_like_atom(::Type{<:Atom}) = true
+
 # Accept any integer types for the Int32 index/alch_role fields
 function Atom(index, atom_type::T, mass::M, charge::C, σ::S, ϵ::E,
               λ::L, alch_role) where {T, M, C, S, E, L}

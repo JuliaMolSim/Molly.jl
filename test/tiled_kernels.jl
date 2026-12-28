@@ -19,6 +19,23 @@ end
 
 Molly.ϵ_mixing(::Molly.GeometricMixing, a::MeanϵAtom, b::MeanϵAtom, args...) = (a.ϵ + b.ϵ) / 2
 
+# An atom type with fewer fields than `Atom` that the tiled kernels can use like `Atom`
+struct PlainAtom{T}
+    charge::T
+    σ::T
+    ϵ::T
+    spin::T
+end
+
+Molly.mixes_like_atom(::Type{<:PlainAtom}) = true
+Molly.mass(::PlainAtom{T}) where T = T(10)
+
+# Reads a field that the stored atoms of the tiled kernels cannot hold
+struct ReadsSpin <: PairwiseInteraction end
+
+Molly.required_atom_fields(::ReadsSpin) = (:spin,)
+Molly.force(::ReadsSpin, dr, a, b, args...) = (a.spin * b.spin) * dr
+
 # It cannot be evaluated past the cutoff or for the excluded pairs (1, 2), (3, 4), ...
 struct ThrowingInter{C} <: PairwiseInteraction
     cutoff::C
@@ -512,6 +529,35 @@ Molly.pe_cutoff(::HalvingCutoff, inter, r, params) = Molly.pairwise_pe(inter, r,
                          force_units=NoUnits, energy_units=NoUnits)
         @test maximum(norm.(from_device(forces(sys_gpu)) .- forces(sys_cpu))) < 1e-9
         @test potential_energy(sys_gpu) ≈ potential_energy(sys_cpu)
+    end
+
+    # Atom types that opt in are stored like `Atom`, unless an interaction reads another field
+    for AT in filter(AT -> AT <: AbstractGPUArray, tiled_array_types)
+        n_atoms, boundary = 100, CubicBoundary(3.0)
+        coords = place_atoms(n_atoms, boundary; min_dist=0.2)
+        atoms = [PlainAtom((isodd(i) ? 0.2 : -0.2), 0.2, (i % 3 == 0 ? 0.0 : 0.1 * (i % 3)), 1.0)
+                 for i in 1:n_atoms]
+        inters = (LennardJones(cutoff=DistanceCutoff(1.0)),
+                  CoulombReactionField(dist_cutoff=1.0, coulomb_const=138.935458))
+        sys_cpu = System(atoms=atoms, coords=coords, boundary=boundary, pairwise_inters=inters,
+                         neighbor_finder=DistanceNeighborFinder(n_atoms=n_atoms,
+                                                                dist_cutoff=1.0),
+                         force_units=NoUnits, energy_units=NoUnits)
+        sys_gpu = System(atoms=to_device(atoms, AT), coords=to_device(coords, AT),
+                         boundary=boundary, pairwise_inters=inters,
+                         neighbor_finder=GPUNeighborFinder(n_atoms=n_atoms, dist_cutoff=1.0,
+                                                           array_type=AT),
+                         force_units=NoUnits, energy_units=NoUnits)
+        @test eltype(Molly.tile_atoms(sys_gpu)) <: Molly.TileLJAtom
+        @test Molly.zero_lj_atoms(sys_gpu.atoms) == (true, false)
+        @test maximum(norm.(from_device(forces(sys_gpu)) .- forces(sys_cpu))) < 1e-9
+        @test potential_energy(sys_gpu) ≈ potential_energy(sys_cpu)
+        @test Molly.tile_atom_type((inters..., ReadsSpin()), PlainAtom{Float64}) ==
+                                                                            PlainAtom{Float64}
+        inters_spin = (inters..., ReadsSpin())
+        @test maximum(norm.(from_device(forces(sys_gpu; pairwise_inters=inters_spin)) .-
+                            forces(sys_cpu; pairwise_inters=inters_spin))) < 1e-9
+        @test Molly.tile_atom_type(inters, MeanϵAtom{Float64}) == MeanϵAtom{Float64}
     end
 
     # Atoms that are switched off can overlap with others, which gives zero and not NaN

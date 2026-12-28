@@ -1529,7 +1529,7 @@ A pairwise interaction as the tiled kernels evaluate it, which gives the same re
 work per pair. The work-items of a segment wait for each other, so a shortcut that only skips
 the work of some pairs saves no time, and its test and branch cost instructions.
 What can be left out is a property of the interaction, see `kernel_can_cut` and
-`only_mixes_σϵ`, which are `false` by default.
+`only_mixes_σϵ`, and of the atom type, see `mixes_like_atom`, which are `false` by default.
 =#
 function tile_interaction(inter, ::Val{drop_shortcut}=Val(true),
                           ::Val{kernel_cuts}=Val(false)) where {drop_shortcut, kernel_cuts}
@@ -1561,9 +1561,10 @@ function leave_cutoff(inter)
 end
 
 # Whether some atoms have a zero ϵ or σ, and whether some of these also have no charge, see
-#   `drops_lj_shortcut`. Other atom types count as both, as they can have their own mixing rules.
+#   `drops_lj_shortcut`. Atom types that can have their own mixing rules count as both, see
+#   `mixes_like_atom`.
 function zero_lj_atoms(atoms)
-    eltype(atoms) <: Atom || return (true, true)
+    mixes_like_atom(eltype(atoms)) || return (true, true)
     return mapreduce(atom -> (zero_lj(atom), zero_lj(atom) && iszero_value(atom.charge)),
                      (a, b) -> (a[1] | b[1], a[2] | b[2]), atoms; init=(false, false))
 end
@@ -1594,18 +1595,20 @@ end
 
 # The type of the reordered atoms: `TileLJAtom` if all interactions can read it, and one does.
 #   It stores `index`, `atom_type`, `mass`, `λ` and `alch_role` only if an interaction reads them.
-tile_atom_type(inters, A) = A
-function tile_atom_type(inters, A::Type{<:Atom{T, M, <:Any, <:Number, <:Number, L}}) where {
-                                                                                    T, M, L}
+function tile_atom_type(inters, A)
+    mixes_like_atom(A) && fieldtype(A, :σ) <: Number && fieldtype(A, :ϵ) <: Number || return A
     any(reads_σϵ, inters) || return A
     for S in (LorentzMixing, GeometricMixing)
         all(inter -> reads_tile_atoms(inter, S), inters) || continue
         # All interactions list their fields here
-        reads(f) = any(inter -> f in required_atom_fields(inter), inters)
-        T_t, M_t, L_t = (reads(:atom_type) ? T : Nothing), (reads(:mass) ? M : Nothing),
-                        (reads(:λ) ? L : Nothing)
-        I_t, R_t = (reads(:index) ? Int32 : Nothing), (reads(:alch_role) ? Int32 : Nothing)
-        return TileLJAtom{S, T_t, M_t, C, P, E, L_t, I_t, R_t} where {C, P, E}
+        fields = union(map(required_atom_fields, inters)...)
+        # The original atoms if `TileLJAtom`s cannot hold a field
+        all(f -> hasfield(A, f) && (f in (:σ, :ϵ) || hasfield(TileLJAtom, f)), fields) ||
+                                                                                    return A
+        stored_type(f) = (f in fields ? fieldtype(A, f) : Nothing)
+        return TileLJAtom{S, stored_type(:atom_type), stored_type(:mass), C, P, E,
+                          stored_type(:λ), stored_type(:index), stored_type(:alch_role)
+                         } where {C, P, E}
     end
     return A
 end
