@@ -361,15 +361,15 @@ end
 
 # Local memory (bytes) of force_kernel!: the staged j coords/atoms/velocities, the forces
 #   on the j atoms are passed with shuffles
-function force_kernel_localmem(buffers, ::Val{D}, ::Type{T}, uses_vel::Bool,
+function force_kernel_localmem(buffers, A, ::Val{D}, ::Type{T}, uses_vel::Bool,
                                block_y::Integer, pairwise_inters) where {D, T}
-    return energy_kernel_localmem(buffers, uses_vel, block_y, pairwise_inters)
+    return energy_kernel_localmem(buffers, A, uses_vel, block_y, pairwise_inters)
 end
 
-# Local memory (bytes) of energy_kernel!: the staged j coords/atoms (and velocities)
-function energy_kernel_localmem(buffers, uses_vel::Bool, block_y::Integer, pairwise_inters)
+# Local memory (bytes) of energy_kernel!: the staged j coords/atoms (and velocities), for atoms
+#   of type `A`, see `launch_atom_type`
+function energy_kernel_localmem(buffers, A, uses_vel::Bool, block_y::Integer, pairwise_inters)
     nslot = TILE_WIDTH * block_y
-    A = eltype(buffers.atoms_reordered)
     P = atom_payload_type(A, resolved_atom_shuffle_syms(pairwise_inters, A))
     JT = JStage{eltype(buffers.coords_reordered), P}
     bytes = nslot * sizeof(JT)
@@ -408,7 +408,8 @@ function force_block_y(sys, buffers, pairwise_inters)
     block_y = something(block_y_override, DEFAULT_BLOCK_Y)
     D, T = length(eltype(sys.coords)), float_type(sys)
     uses_vel = any_uses_velocity(pairwise_inters)
-    return clamp_block_y(block_y, by -> force_kernel_localmem(buffers, Val(D), T, uses_vel,
+    A = launch_atom_type(buffers, sys, pairwise_inters)
+    return clamp_block_y(block_y, by -> force_kernel_localmem(buffers, A, Val(D), T, uses_vel,
                                                               by, pairwise_inters),
                          max_tile_localmem(get_backend(sys.coords)))
 end
@@ -429,7 +430,8 @@ function energy_block_y(sys, buffers, pairwise_inters)
     block_y_override === nothing || validate_block_y("MOLLY_TILE_ENERGY_BLOCK_Y", block_y_override)
     block_y = something(block_y_override, DEFAULT_BLOCK_Y)
     uses_vel = any_uses_velocity(pairwise_inters)
-    return clamp_block_y(block_y, by -> energy_kernel_localmem(buffers, uses_vel, by,
+    A = launch_atom_type(buffers, sys, pairwise_inters)
+    return clamp_block_y(block_y, by -> energy_kernel_localmem(buffers, A, uses_vel, by,
                                                                pairwise_inters),
                          max_tile_localmem(get_backend(sys.coords)))
 end
@@ -1523,6 +1525,138 @@ function launch_energy_kernel!(pe_vec_nounits, buffers, sys, pairwise_inters, r_
 end
 
 #=
+A pairwise interaction as the tiled kernels evaluate it, which gives the same results with less
+work per pair. The work-items of a segment wait for each other, so a shortcut that only skips
+the work of some pairs saves no time, and its test and branch cost instructions.
+What can be left out is a property of the interaction, see `kernel_can_cut` and
+`only_mixes_σϵ`, and of the atom type, see `mixes_like_atom`, which are `false` by default.
+=#
+function tile_interaction(inter, ::Val{drop_shortcut}=Val(true),
+                          ::Val{kernel_cuts}=Val(false)) where {drop_shortcut, kernel_cuts}
+    if drop_shortcut && only_mixes_σϵ(inter)
+        inter = drop_lj_shortcut(inter)
+    end
+    return (kernel_cuts ? leave_cutoff(inter) : inter)
+end
+
+# Whether the kernels cut off each interaction, as they zero the pairs past `r_cut2` anyway.
+# `Val`s, so that the types of the kernel arguments are known at the launch.
+function kernel_cuts(inters, ::Val{r_cut2}) where r_cut2
+    return map(inter -> Val(reaches_cutoff(inter, r_cut2)), inters)
+end
+
+function reaches_cutoff(inter, r_cut2)
+    kernel_can_cut(inter) || return false
+    inter_cutoff_2 = pairwise_zero_beyond(inter)
+    return !isnothing(inter_cutoff_2) && inter_cutoff_2 >= r_cut2
+end
+
+cutoff_field(inter) = (hasfield(typeof(inter), :cutoff) ? :cutoff : :dist_cutoff)
+
+function leave_cutoff(inter)
+    field = cutoff_field(inter)
+    cutoff = getproperty(inter, field)
+    kernel_can_cut(cutoff) || return inter
+    return replace_fields(inter, NamedTuple{(field,)}((KernelCutoff(cutoff),)))
+end
+
+# Whether some atoms have a zero ϵ or σ, and whether some of these also have no charge, see
+#   `drops_lj_shortcut`. Atom types that can have their own mixing rules count as both, see
+#   `mixes_like_atom`.
+function zero_lj_atoms(atoms)
+    mixes_like_atom(eltype(atoms)) || return (true, true)
+    return mapreduce(atom -> (zero_lj(atom), zero_lj(atom) && iszero_value(atom.charge)),
+                     (a, b) -> (a[1] | b[1], a[2] | b[2]), atoms; init=(false, false))
+end
+
+zero_lj(atom) = iszero_value(atom.ϵ) || iszero_value(atom.σ)
+
+# Whether the kernels can drop `LJZeroShortcut` for the interactions given. An atom with zero ϵ
+#   or σ is only kept apart from others by its charge, and without the shortcut two atoms that
+#   almost overlap give NaN.
+function drops_lj_shortcut(buffers, inters)
+    any(reads_charge, inters) && return !buffers.has_switched_off_atoms
+    return !buffers.has_zero_lj_atoms
+end
+
+function reads_charge(inter)
+    fields = required_atom_fields(inter)
+    return !isnothing(fields) && :charge in fields
+end
+
+function drop_lj_shortcut(inter)
+    shortcut, ϵ_mixing = tile_lj_shortcut(inter.shortcut, inter.σ_mixing, inter.ϵ_mixing)
+    return replace_fields(inter, (shortcut=shortcut, ϵ_mixing=ϵ_mixing))
+end
+
+function tile_interactions(inters, drop_shortcut, cuts)
+    return map((inter, cut) -> tile_interaction(inter, drop_shortcut, cut), inters, cuts)
+end
+
+# The type of the reordered atoms: `TileLJAtom` if all interactions can read it, and one does.
+#   It stores `index`, `atom_type`, `mass`, `λ` and `alch_role` only if an interaction reads them.
+function tile_atom_type(inters, A)
+    mixes_like_atom(A) && fieldtype(A, :σ) <: Number && fieldtype(A, :ϵ) <: Number || return A
+    any(reads_σϵ, inters) || return A
+    for S in (LorentzMixing, GeometricMixing)
+        all(inter -> reads_tile_atoms(inter, S), inters) || continue
+        # All interactions list their fields here
+        fields = union(map(required_atom_fields, inters)...)
+        # The original atoms if `TileLJAtom`s cannot hold a field
+        all(f -> hasfield(A, f) && (f in (:σ, :ϵ) || hasfield(TileLJAtom, f)), fields) ||
+                                                                                    return A
+        stored_type(f) = (f in fields ? fieldtype(A, f) : Nothing)
+        return TileLJAtom{S, stored_type(:atom_type), stored_type(:mass), C, P, E,
+                          stored_type(:λ), stored_type(:index), stored_type(:alch_role)
+                         } where {C, P, E}
+    end
+    return A
+end
+
+function reads_σϵ(inter)
+    fields = required_atom_fields(inter)
+    return isnothing(fields) || :σ in fields || :ϵ in fields
+end
+
+# Whether an interaction gives the same result with `TileLJAtom`s for the σ mixing `S`
+function reads_tile_atoms(inter, S)
+    reads_σϵ(inter) || return true
+    return only_mixes_σϵ(inter) && inter.shortcut isa LJZeroShortcut &&
+           inter.σ_mixing isa S && inter.ϵ_mixing isa GeometricMixing
+end
+
+# The array for the reordered atoms
+tile_atoms(sys) = tile_atoms(tile_atom_type(values(sys.pairwise_inters), eltype(sys.atoms)),
+                             sys.atoms)
+tile_atoms(::Type{A}, atoms) where A = map(atom -> tile_atom(A, atom), atoms)
+
+# The reordered atoms for the interactions given, which can be others than those of the system
+#   and then may not be able to read the `TileLJAtom`s
+function launch_atoms(buffers, sys, inters)
+    reads_stored = reads_stored_atoms(eltype(buffers.atoms_reordered), inters)
+    return (reads_stored ? buffers.atoms_reordered : sys.atoms[buffers.reorder_seq])
+end
+
+# The type of the atoms that `launch_atoms` gives, without copying them
+function launch_atom_type(buffers, sys, inters)
+    A = eltype(buffers.atoms_reordered)
+    return (reads_stored_atoms(A, inters) ? A : eltype(sys.atoms))
+end
+
+reads_stored_atoms(A, inters) = true
+function reads_stored_atoms(A::Type{<:TileLJAtom{S}}, inters) where S
+    return all(inters) do inter
+        reads_tile_atoms(inter, S) && all(f -> stores_field(A, f), required_atom_fields(inter))
+    end
+end
+
+# Whether `TileLJAtom`s of type `A` store the field `f` of `Atom`
+function stores_field(A, f)
+    f_tile = (f === :σ ? :σ_part : f === :ϵ ? :sqrt_ϵ : f)
+    return hasfield(A, f_tile) && fieldtype(A, f_tile) !== Nothing
+end
+
+#=
 Launch `force_kernel!` with `block_y` tiles per work-group, or fewer if the backend or the
 compiled kernel does not allow that many, see `tiles_per_group` and `clamp_block_y`.
 `inner` is `nothing` or the inner masks of the dynamic pruning, see `inner_kernel_args`.
@@ -1541,19 +1675,23 @@ function launch_force_tiles!(buffers, sys::System{D, <:Any, T, TH}, pairwise_int
     uses_vel = any_uses_velocity(pairwise_inters)
     launch_force_tiles!(kernel_backend, options, buffers, sys, pairwise_inters, Val(needs_vir),
                         step_n, Val(Int(block_y)), W, Val(paired), Val(uses_vel), inner,
-                        r_cut2_val)
+                        r_cut2_val, kernel_cuts(pairwise_inters, r_cut2_val),
+                        Val(drops_lj_shortcut(buffers, pairwise_inters)))
     return buffers
 end
 
 function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:Any, T, TH},
                              pairwise_inters, ::Val{needs_vir}, step_n, ::Val{block_y},
                              ::Val{W}, ::Val{paired}, ::Val{uses_vel}, inner,
-                             ::Val{r_cut2}) where {D, T, TH, needs_vir, block_y, W, paired,
+                             ::Val{r_cut2}, cuts,
+                             drop_shortcut) where {D, T, TH, needs_vir, block_y, W, paired,
                                                    uses_vel, r_cut2}
     N = length(sys.coords)
     args = (buffers.fs_mat_reordered, buffers.virial_slots, buffers.coords_reordered,
-            buffers.velocities_reordered, buffers.atoms_reordered, Val(N), Val(r_cut2),
-            Val(sys.force_units), pairwise_inters, tile_boundary(sys), step_n,
+            buffers.velocities_reordered, launch_atoms(buffers, sys, pairwise_inters), Val(N),
+            Val(r_cut2), Val(sys.force_units),
+            tile_interactions(pairwise_inters, drop_shortcut, cuts),
+            tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(needs_vir), Val(T), Val(TH),
             Val(D), Val(block_y), Val(W), Val(paired), Val(uses_vel),
             buffers.interacting_tiles_i,
@@ -1567,7 +1705,8 @@ function launch_force_tiles!(kernel_backend, options, buffers, sys::System{D, <:
         by = clamp_block_y(block_y, _ -> 0, typemax(Int), KI.max_work_group_size(kernel))
         return launch_force_tiles!(kernel_backend, options, buffers, sys, pairwise_inters,
                                    Val(needs_vir), step_n, Val(Int(by)), Val(W),
-                                   Val(paired), Val(uses_vel), inner, Val(r_cut2))
+                                   Val(paired), Val(uses_vel), inner, Val(r_cut2), cuts,
+                                   drop_shortcut)
     end
     kernel(args...; numgroups=cld(buffers.num_pairs, block_y), workgroupsize=items)
     return buffers
@@ -1586,19 +1725,23 @@ function launch_energy_tiles!(pe_vec_nounits, buffers, sys::System{D, <:Any, T, 
     uses_vel = any_uses_velocity(pairwise_inters)
     launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers, sys,
                          pairwise_inters, step_n, Val(Int(block_y)), W, Val(paired),
-                         Val(uses_vel), inner, r_cut2_val)
+                         Val(uses_vel), inner, r_cut2_val,
+                         kernel_cuts(pairwise_inters, r_cut2_val),
+                         Val(drops_lj_shortcut(buffers, pairwise_inters)))
     return pe_vec_nounits
 end
 
 function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
                               sys::System{D, <:Any, T, TH}, pairwise_inters, step_n,
                               ::Val{block_y}, ::Val{W}, ::Val{paired}, ::Val{uses_vel},
-                              inner, ::Val{r_cut2}) where {D, T, TH, block_y, W, paired,
-                                                           uses_vel, r_cut2}
+                              inner, ::Val{r_cut2}, cuts,
+                              drop_shortcut) where {D, T, TH, block_y, W, paired, uses_vel,
+                                                    r_cut2}
     N = length(sys.coords)
     args = (pe_vec_nounits, buffers.coords_reordered, buffers.velocities_reordered,
-            buffers.atoms_reordered, Val(N), Val(r_cut2), Val(sys.energy_units),
-            pairwise_inters, tile_boundary(sys), step_n,
+            launch_atoms(buffers, sys, pairwise_inters), Val(N), Val(r_cut2),
+            Val(sys.energy_units), tile_interactions(pairwise_inters, drop_shortcut, cuts),
+            tile_boundary(sys), step_n,
             tile_exceptions(buffers, sys.neighbor_finder), Val(T), Val(TH), Val(D),
             Val(block_y), Val(W), Val(paired), Val(uses_vel), buffers.interacting_tiles_i,
             buffers.interacting_tiles_j, buffers.interacting_tiles_type,
@@ -1610,7 +1753,8 @@ function launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers,
         by = clamp_block_y(block_y, _ -> 0, typemax(Int), KI.max_work_group_size(kernel))
         return launch_energy_tiles!(kernel_backend, options, pe_vec_nounits, buffers, sys,
                                     pairwise_inters, step_n, Val(Int(by)), Val(W),
-                                    Val(paired), Val(uses_vel), inner, Val(r_cut2))
+                                    Val(paired), Val(uses_vel), inner, Val(r_cut2), cuts,
+                                    drop_shortcut)
     end
     kernel(args...; numgroups=cld(buffers.num_pairs, block_y), workgroupsize=items)
     return pe_vec_nounits
@@ -2172,7 +2316,7 @@ end
     coords_reordered[i] = reordered_coord(coords[original_i], boundary)
     velocities_reordered[i] = velocities[original_i]
     if reorder_atoms
-        atoms_reordered[i] = atoms[original_i]
+        atoms_reordered[i] = tile_atom(eltype(atoms_reordered), atoms[original_i])
     end
 end
 
@@ -2718,6 +2862,30 @@ end
     return nothing
 end
 
+# The force of a pair without units, zero unless `condition`. Skipping single pairs saves no
+#   time, so if possible all are evaluated and the results of the others, maybe NaN, discarded.
+@inline function tile_pair_force(all_pairs::Val{true}, condition, ::Val{D}, ::Type{T}, inters,
+                                 dr, atom_i, atom_j, force_units, args...) where {D, T}
+    f = sum_pairwise_forces_gpu(inters, dr, atom_i, atom_j, force_units, args...)
+    fi = stripped_force(f, Val(D), T)
+    return ifelse(condition, fi, zero(fi))
+end
+
+@inline function tile_pair_force(all_pairs::Val{false}, condition, ::Val{D}, ::Type{T}, inters,
+                                 dr, atom_i, atom_j, ::Val{F}, args...) where {D, T, F}
+    f = (condition ? sum_pairwise_forces_gpu(inters, dr, atom_i, atom_j, Val(F), args...) :
+                     zero_pairwise_force(dr, F))
+    return stripped_force(f, Val(D), T)
+end
+
+# Whether the force can be evaluated for pairs that are excluded or past the cutoff. A custom
+#   interaction or cutoff may throw an error for them.
+defined_for_all_pairs(inters::Union{Tuple, NamedTuple}) = all(map(defined_for_all_pairs, inters))
+function defined_for_all_pairs(inter)
+    kernel_can_cut(inter) || return false
+    return defined_past_cutoff(getproperty(inter, cutoff_field(inter)))
+end
+
 #=
 The forces of the pairs of a full tile, from the iterations in `diag_mask` (see
 `prune_interacting_tiles_kernel!`), added to the accumulators of atom i, the virial and
@@ -2792,12 +2960,9 @@ the inner mask bits of its iterations.
         end
 
         if tile_evaluates_pairs(condition, Val(W), Val(paired))
-            f = condition ? sum_pairwise_forces_gpu(
-                inters_tuple, dr, atoms_i, atoms_j, Val(force_units),
-                special, coords_i, coords_j, boundary, vel_i, vel_j, step_n
-            ) : zero_pairwise_force(dr, force_units)
-
-            fi = stripped_force(f, Val(D), T)
+            fi = tile_pair_force(Val(defined_for_all_pairs(inters_tuple)), condition, Val(D), T,
+                                 inters_tuple, dr, atoms_i, atoms_j, Val(force_units), special,
+                                 coords_i, coords_j, boundary, vel_i, vel_j, step_n)
             force_i += fi
             # The lane `m` lanes before this one evaluated the pair with the j atom of this
             #   lane

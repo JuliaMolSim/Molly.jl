@@ -44,8 +44,11 @@ when the long-range correction to the potential energy is required.
 end
 
 use_neighbors(inter::LennardJones) = inter.use_neighbors
+kernel_can_cut(::LennardJones) = true
+only_mixes_σϵ(::LennardJones) = true
 
-required_atom_fields(inter::LennardJones) = (:σ, :ϵ, :λ,
+required_atom_fields(inter::LennardJones) = (:σ, :ϵ,
+            λ_unless_ignored(inter.shortcut, inter.σ_mixing, inter.ϵ_mixing)...,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...)
 
 function Base.zero(lj::LennardJones{C, H, S, E, W}) where {C, H, S, E, W}
@@ -94,12 +97,85 @@ parameter_fields(::Type{<:LennardJones}) = ((:weight_special, "weight_14"),)
     σ2 = σ^2
     params = (σ2, ϵ)
 
-    f = force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff_r2(cutoff, inter, r, r2, params)
     if special
         return (f * inv_r * inter.weight_special) * dr
     else
         return (f * inv_r) * dr
     end
+end
+
+# Whether an interaction has the fields of `LennardJones`, reads σ and ϵ only through its
+#   mixings and is zero for a zero ϵ, so that the tiled kernels can drop its `LJZeroShortcut`
+#   and store the atoms as `TileLJAtom`s
+only_mixes_σϵ(inter) = false
+
+# The tiled kernels drop `LJZeroShortcut`, as its branch saves no time there. A zero ϵ gives
+#   zero force anyway, and this mixing makes ϵ zero for atoms with σ = 0.
+struct ZeroσGeometricMixing end
+
+ignores_λ(::ZeroσGeometricMixing) = true
+
+function ϵ_mixing(::ZeroσGeometricMixing, atom_i, atom_j, args...)
+    return xy_mixing(GeometricMixing(), ϵ_or_zero(atom_i), ϵ_or_zero(atom_j), args...)
+end
+
+# zero epsilon for sigma=0 in mixings that do not give a zero sigma themselves
+ϵ_or_zero(atom) = ifelse(iszero_value(atom.σ), zero(atom.ϵ), atom.ϵ)
+tile_ϵ_mixing(::GeometricMixing) = GeometricMixing()
+tile_ϵ_mixing(σ_mixing) = ZeroσGeometricMixing()
+
+# The shortcut and the mixing of ϵ in the tiled kernels
+tile_lj_shortcut(shortcut, σ_mixing, ϵ_mixing) = (shortcut, ϵ_mixing)
+function tile_lj_shortcut(shortcut::LJZeroShortcut, σ_mixing, ϵ_mixing::GeometricMixing)
+    finite_for_zero_σ(σ_mixing) || return (shortcut, ϵ_mixing)
+    return (nothing, tile_ϵ_mixing(σ_mixing))
+end
+
+# An `Atom` as stored for the tiled kernels, with √ϵ and the part of σ that one atom adds to
+#   the mixing `S`: σ/2 for Lorentz and √σ for geometric mixing. This saves the square root of
+#   the mixing for every pair. Atoms with σ = 0 get a zero ϵ, see `ZeroσGeometricMixing`.
+struct TileLJAtom{S, T, M, C, P, E, L, I, R}
+    index::I
+    atom_type::T
+    mass::M
+    charge::C
+    σ_part::P
+    sqrt_ϵ::E
+    λ::L
+    alch_role::R
+end
+
+tile_σ_part(::Type{LorentzMixing}, σ) = σ / 2
+tile_σ_part(::Type{GeometricMixing}, σ) = sqrt(abs(σ))
+
+# `atom` as an atom of the given type, see `tile_atom_type`
+tile_atom(::Type, atom) = atom
+function tile_atom(A::Type{<:TileLJAtom{S}}, atom) where S
+    σ_part, sqrt_ϵ = tile_σ_part(S, atom.σ), sqrt(abs(ϵ_or_zero(atom)))
+    index, alch_role = stored(A, :index, atom), stored(A, :alch_role, atom)
+    atom_type, mass, λ = stored(A, :atom_type, atom), stored(A, :mass, atom), stored(A, :λ, atom)
+    return TileLJAtom{S, typeof(atom_type), typeof(mass), typeof(atom.charge), typeof(σ_part),
+                      typeof(sqrt_ϵ), typeof(λ), typeof(index), typeof(alch_role)}(
+                index, atom_type, mass, atom.charge, σ_part, sqrt_ϵ, λ, alch_role)
+end
+
+# The field `f` of `atom`, or `nothing` if the atoms of type `A` don't store it
+@inline stored(A, f, atom) = (fieldtype(A, f) === Nothing ? nothing : getproperty(atom, f))
+
+σ_mixing(::LorentzMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.σ_part + b.σ_part
+σ_mixing(::GeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.σ_part * b.σ_part
+ϵ_mixing(::GeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.sqrt_ϵ * b.sqrt_ϵ
+ϵ_mixing(::ZeroσGeometricMixing, a::TileLJAtom, b::TileLJAtom, args...) = a.sqrt_ϵ * b.sqrt_ϵ
+
+# `sqrt_ϵ` is also zero for σ = 0
+function shortcut_pair(::LJZeroShortcut, a::TileLJAtom, b::TileLJAtom, args...)
+    return iszero_value(a.sqrt_ϵ) || iszero_value(b.sqrt_ϵ)
+end
+
+# The fields to pass between work-items for interactions that read the given fields of `Atom`
+@generated function resolve_atom_fields(::Val{syms}, ::Type{<:TileLJAtom}) where syms
+    return map(s -> (s === :σ ? :σ_part : s === :ϵ ? :sqrt_ϵ : s), syms)
 end
 
 function pairwise_force(::LennardJones, r, (σ2, ϵ))
@@ -700,6 +776,7 @@ between the end states instead.
 end
 
 use_neighbors(inter::LennardJonesScaled) = inter.use_neighbors
+kernel_can_cut(::LennardJonesScaled) = true
 
 required_atom_fields(inter::LennardJonesScaled) = (:σ, :ϵ, :λ, :alch_role,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,
@@ -860,6 +937,7 @@ the interaction is turned off.
 end
 
 use_neighbors(inter::LennardJonesSoftCoreBeutler) = inter.use_neighbors
+kernel_can_cut(::LennardJonesSoftCoreBeutler) = true
 
 required_atom_fields(inter::LennardJonesSoftCoreBeutler) = (:σ, :ϵ, :λ, :alch_role,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,
@@ -1102,6 +1180,7 @@ the interaction is turned off.
 end
 
 use_neighbors(inter::LennardJonesSoftCoreGapsys) = inter.use_neighbors
+kernel_can_cut(::LennardJonesSoftCoreGapsys) = true
 
 required_atom_fields(inter::LennardJonesSoftCoreGapsys) = (:σ, :ϵ, :λ, :alch_role,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,
@@ -1342,6 +1421,7 @@ If ``\lambda_{ij}`` is 1 this gives the standard [`LennardJones`](@ref) potentia
 end
 
 use_neighbors(inter::AshbaughHatch) = inter.use_neighbors
+kernel_can_cut(::AshbaughHatch) = true
 
 required_atom_fields(inter::AshbaughHatch) = (:σ, :ϵ, :λ,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,

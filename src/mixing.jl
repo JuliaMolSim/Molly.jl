@@ -21,6 +21,11 @@
 
 shortcut_pair(::Nothing, args...) = false
 
+# Whether a mixing rule or shortcut doesn't read λ. Interactions such as `LennardJones` list λ
+#   in `required_atom_fields` only for those that may read it.
+ignores_λ(x) = false
+ignores_λ(::Nothing) = true
+
 """
     LJZeroShortcut()
 
@@ -29,6 +34,8 @@ Skip a pairwise interaction when the `σ` or `ϵ` of either atom is zero.
 Give this when setting up a pairwise interaction such as [`LennardJones`](@ref).
 """
 struct LJZeroShortcut end
+
+ignores_λ(::LJZeroShortcut) = true
 
 function shortcut_pair(::LJZeroShortcut, atom_i, atom_j, args...)
     return iszero_value(atom_i.ϵ) || iszero_value(atom_j.ϵ) ||
@@ -67,6 +74,13 @@ Custom mixing schemes should implement this function if fields not specified by
 """
 mixing_atom_fields(mr) = ()
 
+# `(:λ,)` unless all mixing rules and shortcuts given ignore λ
+λ_unless_ignored(parts...) = (all(ignores_λ, parts) ? () : (:λ,))
+
+# Whether a σ mixing is finite for atoms with σ = 0, so that the tiled kernels can drop
+#   `LJZeroShortcut`, see `tile_lj_shortcut`
+finite_for_zero_σ(mixing) = false
+
 @doc raw"""
     LorentzMixing()
 
@@ -79,6 +93,8 @@ For example:
 Give this when setting up a pairwise interaction such as [`LennardJones`](@ref).
 """
 struct LorentzMixing end
+
+ignores_λ(::LorentzMixing) = true
 
 function xy_mixing(::LorentzMixing, x, y, args...) 
     return (x + y) / 2
@@ -101,6 +117,7 @@ The rule for mixing σ parameters for a given mixing scheme.
 Custom mixing schemes can implement this function.
 """
 σ_mixing(m::LorentzMixing, atom_i, atom_j, args...) = xy_mixing(m, atom_i.σ , atom_j.σ, args...)
+finite_for_zero_σ(::LorentzMixing) = true
 
 """
     ϵ_mixing(mixing, atom_i, atom_j, args...)
@@ -160,6 +177,8 @@ Give this when setting up a pairwise interaction such as [`LennardJones`](@ref).
 """
 struct GeometricMixing end
 
+ignores_λ(::GeometricMixing) = true
+
 # The parameters are non-negative, and the absolute value lets the compiler drop the
 #   domain check of `sqrt`, which is a branch in every pair of the GPU kernels
 function xy_mixing(::GeometricMixing, x, y, args...) 
@@ -175,6 +194,7 @@ function xy_mixing(::GeometricMixing, x::Tuple, y::Tuple, λ_params, alch_role, 
 end
 
 σ_mixing(m::GeometricMixing, atom_i, atom_j, args...) = xy_mixing(m, atom_i.σ, atom_j.σ, args...)
+finite_for_zero_σ(::GeometricMixing) = true
 ϵ_mixing(m::GeometricMixing, atom_i, atom_j, args...) = xy_mixing(m, atom_i.ϵ, atom_j.ϵ, args...)
 λ_mixing(m::GeometricMixing, atom_i, atom_j, args...) = xy_mixing(m, atom_i.λ, atom_j.λ, args...)
 A_mixing(m::GeometricMixing, atom_i, atom_j, args...) = xy_mixing(m, atom_i.A, atom_j.A, args...)
@@ -197,10 +217,14 @@ Give this when setting up a pairwise interaction such as [`LennardJones`](@ref).
 """
 struct WaldmanHaglerMixing end
 
+ignores_λ(::WaldmanHaglerMixing) = true
+
 function σ_mixing(::WaldmanHaglerMixing, atom_i, atom_j, args...)
     T = typeof(ustrip(atom_i.σ))
     return ((atom_i.σ^6 + atom_j.σ^6) / 2) ^ T(1/6)
 end
+
+finite_for_zero_σ(::WaldmanHaglerMixing) = true
 
 function ϵ_mixing(::WaldmanHaglerMixing, atom_i, atom_j, args...)
     return 2 * sqrt(atom_i.ϵ * atom_j.ϵ) * ((atom_i.σ^3 * atom_j.σ^3) / (atom_i.σ^6 + atom_j.σ^6))
@@ -219,6 +243,8 @@ Give this when setting up a pairwise interaction such as [`LennardJones`](@ref).
 """
 struct FenderHalseyMixing end
 
+ignores_λ(::FenderHalseyMixing) = true
+
 function ϵ_mixing(::FenderHalseyMixing, atom_i, atom_j, args...)
     return (2 * atom_i.ϵ * atom_j.ϵ) / (atom_i.ϵ + atom_j.ϵ)
 end
@@ -234,6 +260,8 @@ B_{ij} = \frac{2}{\frac{1}{B_i} + \frac{1}{B_j}}
 Give this when setting up a pairwise interaction such as [`Buckingham`](@ref).
 """
 struct InverseMixing end
+
+ignores_λ(::InverseMixing) = true
 
 B_mixing(::InverseMixing, atom_i, atom_j, args...) = 2 / (inv(atom_i.B) + inv(atom_j.B))
 
@@ -264,6 +292,8 @@ Give this when setting up an alchemical interaction, where it is the default.
 """
 struct MinimumMixing end
 
+ignores_λ(::MinimumMixing) = true
+
 @inline λ_mixing(m::MinimumMixing, atoms::Tuple, args...) = min(map(a -> a.λ, atoms)...)
 
 @doc raw"""
@@ -278,6 +308,8 @@ This only works for interactions between two atoms.
 Give this when setting up an alchemical interaction.
 """
 struct ProductMixing end
+
+ignores_λ(::ProductMixing) = true
 
 @inline λ_mixing(m::ProductMixing, (a, b), args...) = a.λ * b.λ
 
@@ -381,6 +413,8 @@ struct MixingException{M, E}
 end
 
 mixing_atom_fields(::MixingException) = (:atom_type,)
+finite_for_zero_σ(me::MixingException) = finite_for_zero_σ(me.mixing)
+ignores_λ(me::MixingException) = ignores_λ(me.mixing)
 
 function σ_mixing(me::MixingException, atom_i, atom_j, args...)
     default = σ_mixing(me.mixing, atom_i, atom_j, args...)

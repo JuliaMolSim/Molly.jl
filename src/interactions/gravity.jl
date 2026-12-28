@@ -17,6 +17,7 @@ V(r_{ij}) = -\frac{G m_i m_j}{r_{ij}}
 end
 
 use_neighbors(inter::Gravity) = inter.use_neighbors
+kernel_can_cut(::Gravity) = true
 
 required_atom_fields(inter::Gravity) = (:mass,)
 

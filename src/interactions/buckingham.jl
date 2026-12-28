@@ -40,6 +40,7 @@ The default `shortcut` is [`Molly.BuckinghamZeroShortcut`](@ref).
 end
 
 use_neighbors(inter::Buckingham) = inter.use_neighbors
+kernel_can_cut(::Buckingham) = true
 
 required_atom_fields(inter::Buckingham) = (:A, :B, :C,
             mixing_atom_fields(inter.A_mixing)..., mixing_atom_fields(inter.B_mixing)...,

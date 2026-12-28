@@ -465,9 +465,9 @@ Molly.charge(a::AtomWithAccessors) = a.q
     inters_test = (LennardJones(), Coulomb())
     fields_test = Molly.combine_atom_fields(inters_test)
     @test Molly.resolve_atom_fields(fields_test, typeof(make_ref_atom(1))) ==
-          (:σ, :ϵ, :λ, :charge)
+          (:σ, :ϵ, :charge)
     @test Molly.resolve_atom_fields(fields_test, typeof(custom_makers[1][2](1))) ==
-          (:σ, :ϵ, :λ, :charge)
+          (:σ, :ϵ, :charge)
     @test Molly.resolve_atom_fields(fields_test, typeof(custom_makers[2][2](1))) ==
           (:m, :q, :σ, :ϵ, :λ)
 

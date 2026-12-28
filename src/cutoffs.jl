@@ -70,6 +70,8 @@ end
 #   `Bool` multiplication, which is an extra instruction per pair on the GPU
 @inline within_cutoff(x, r, dist_cutoff) = ifelse(r <= dist_cutoff, x, zero(x))
 
+cutoff_dist(dist_cutoff) = dist_cutoff
+
 function pe_cutoff(cutoff::AbstractCutoff{1}, inter, r, params)
     return within_cutoff(pe_apply_cutoff(cutoff, inter, r, params), r, cutoff.dist_cutoff)
 end
@@ -328,4 +330,57 @@ function force_apply_cutoff(cutoff::PolynomialCutoff, inter, r, params)
     S = 1 - 6t^5 + 15t^4 - 10t^3
     dS_dr = (-30t^4 + 60t^3 - 30t^2) / (cutoff.dist_cutoff - cutoff.dist_activation)
     return S * pairwise_force(inter, r, params) - dS_dr * pairwise_pe(inter, r, params)
+end
+
+# Whether the tiled kernels can zero the pairs past the cutoff instead of the interaction or
+#   cutoff given, see `tile_interaction`. If so, `force` and `potential_energy` apply the cutoff
+#   with `force_cutoff`, `pe_cutoff` or `within_cutoff`, and throw no error for any pair.
+kernel_can_cut(inter_or_cutoff) = false
+kernel_can_cut(::Number) = true
+kernel_can_cut(::DistanceCutoff) = true
+kernel_can_cut(::ShiftedPotentialCutoff) = true
+kernel_can_cut(::ShiftedForceCutoff) = true
+kernel_can_cut(::CubicSplineCutoff) = true
+kernel_can_cut(::PolynomialCutoff) = true
+
+# A cutoff or cutoff distance that does not zero the pairs past it, as the tiled kernels do
+struct KernelCutoff{P, C} <: AbstractCutoff{P}
+    cutoff::C
+end
+
+KernelCutoff(cutoff::AbstractCutoff{P}) where {P} = KernelCutoff{P, typeof(cutoff)}(cutoff)
+KernelCutoff(dist_cutoff) = KernelCutoff{1, typeof(dist_cutoff)}(dist_cutoff)
+
+cutoff_dist(c::KernelCutoff) = c.cutoff
+@inline within_cutoff(x, r, ::KernelCutoff) = x
+
+# Whether a cutoff can be evaluated past its distance without an error
+defined_past_cutoff(cutoff) = kernel_can_cut(cutoff)
+defined_past_cutoff(::NoCutoff) = true
+defined_past_cutoff(::KernelCutoff) = true
+
+function pe_cutoff(c::KernelCutoff{1}, inter, r, params)
+    return pe_apply_cutoff(c.cutoff, inter, r, params)
+end
+
+function pe_cutoff(c::KernelCutoff{2}, inter, r, params)
+    return ifelse(r <= c.cutoff.dist_activation, pairwise_pe(inter, r, params),
+                  pe_apply_cutoff(c.cutoff, inter, r, params))
+end
+
+function force_cutoff(c::KernelCutoff{1}, inter, r, params)
+    return force_apply_cutoff(c.cutoff, inter, r, params)
+end
+
+function force_cutoff(c::KernelCutoff{2}, inter, r, params)
+    return ifelse(r <= c.cutoff.dist_activation, pairwise_force(inter, r, params),
+                  force_apply_cutoff(c.cutoff, inter, r, params))
+end
+
+# `force_cutoff` for interactions that also know r²: the built-in cutoffs then test r² instead
+#   of r, which is faster on the GPU. Other cutoffs get the usual call.
+@inline function force_cutoff_r2(cutoff, inter, r, r2, params)
+    kernel_can_cut(cutoff) || return force_cutoff(cutoff, inter, r, params)
+    f = force_cutoff(KernelCutoff(cutoff), inter, r, params)
+    return ifelse(r2 <= cutoff_sqdist(cutoff), f, zero(f))
 end

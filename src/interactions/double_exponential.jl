@@ -52,8 +52,10 @@ function DoubleExponential(; cutoff=NoCutoff(), use_neighbors=true, α, β,
 end
 
 use_neighbors(inter::DoubleExponential) = inter.use_neighbors
+kernel_can_cut(::DoubleExponential) = true
 
-required_atom_fields(inter::DoubleExponential) = (:σ, :ϵ, :λ,
+required_atom_fields(inter::DoubleExponential) = (:σ, :ϵ,
+            λ_unless_ignored(inter.shortcut, inter.σ_mixing, inter.ϵ_mixing)...,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...)
 
 function Base.zero(i::DoubleExponential{C, T, SC, S, E, W}) where {C, T, SC, S, E, W}
@@ -225,6 +227,7 @@ function DoubleExponentialSoftCore(; cutoff=NoCutoff(), use_neighbors=true, α, 
 end
 
 use_neighbors(inter::DoubleExponentialSoftCore) = inter.use_neighbors
+kernel_can_cut(::DoubleExponentialSoftCore) = true
 
 required_atom_fields(inter::DoubleExponentialSoftCore) = (:σ, :ϵ, :λ, :alch_role,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...,

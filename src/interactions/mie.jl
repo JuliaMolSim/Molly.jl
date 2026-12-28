@@ -43,8 +43,11 @@ function Mie(;
 end
 
 use_neighbors(inter::Mie) = inter.use_neighbors
+kernel_can_cut(::Mie) = true
+only_mixes_σϵ(::Mie) = true
 
-required_atom_fields(inter::Mie) = (:σ, :ϵ, :λ,
+required_atom_fields(inter::Mie) = (:σ, :ϵ,
+            λ_unless_ignored(inter.shortcut, inter.σ_mixing, inter.ϵ_mixing)...,
             mixing_atom_fields(inter.σ_mixing)..., mixing_atom_fields(inter.ϵ_mixing)...)
 
 function Base.zero(m::Mie{T, W}) where {T, W}

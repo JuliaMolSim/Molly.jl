@@ -51,6 +51,151 @@
     @test Molly.ϵ_mixing(geometric_mixing_static, a1, a3) ≈ 0.28284271247461906u"kJ * mol^-1"
     @test Molly.ϵ_mixing(geometric_mixing_static, a3, a3) ≈ 0.6u"kJ * mol^-1"
 
+    # The tiled kernels drop LJZeroShortcut, which gives the same forces and energies
+    for σ_mixing in (Molly.LorentzMixing(), Molly.GeometricMixing(),
+                     Molly.WaldmanHaglerMixing()),
+            lj in (LennardJones(σ_mixing=σ_mixing), SoftSphere(σ_mixing=σ_mixing),
+                   Mie(m=6, n=12, σ_mixing=σ_mixing))
+        lj_tile = Molly.tile_interaction(lj)
+        @test isnothing(lj_tile.shortcut)
+        for (σ, ϵ) in ((0.0u"nm", 0.2u"kJ * mol^-1"), (0.3u"nm", 0.0u"kJ * mol^-1"),
+                       (0.0u"nm", 0.0u"kJ * mol^-1"), (0.3u"nm", 0.2u"kJ * mol^-1"))
+            a0 = Atom(atom_type=1, charge=1.0, σ=σ, ϵ=ϵ, λ=1.0)
+            for (atom_i, atom_j) in ((a0, a2), (a2, a0))
+                @test force(lj_tile, dr12, atom_i, atom_j) == force(lj, dr12, atom_i, atom_j)
+                @test potential_energy(lj_tile, dr12, atom_i, atom_j) ==
+                      potential_energy(lj, dr12, atom_i, atom_j)
+            end
+        end
+    end
+    lj_custom_σ = LennardJones(σ_mixing=Molly.InverseMixing()) # Could be NaN for σ = 0
+    @test Molly.tile_interaction(lj_custom_σ).shortcut isa Molly.LJZeroShortcut
+    lj_lorentz_ϵ = LennardJones(ϵ_mixing=Molly.LorentzMixing())
+    @test Molly.tile_interaction(lj_lorentz_ϵ) === lj_lorentz_ϵ
+
+    # Atoms that store σ/2 or √σ and √ϵ for the tiled kernels give the same results
+    for σ_mix in (Molly.LorentzMixing(), Molly.GeometricMixing()),
+            (l_unit, e_unit) in ((1, 1), (u"nm", u"kJ * mol^-1")),
+            (lj_type, lj_kwargs) in ((LennardJones, (;)), (SoftSphere, (;)),
+                                     (Mie, (m=6, n=12)))
+        lj_ta = lj_type(; cutoff=DistanceCutoff(0.35l_unit), σ_mixing=σ_mix, lj_kwargs...)
+        atom_type_ta = typeof(Atom(charge=0.1, σ=0.3l_unit, ϵ=0.2e_unit))
+        tile_type = Molly.tile_atom_type((lj_ta, CoulombEwald(dist_cutoff=0.35l_unit)),
+                                         atom_type_ta)
+        @test tile_type <: Molly.TileLJAtom{typeof(σ_mix)}
+        lj_ta_tile = Molly.tile_interaction(lj_ta)
+        for (σ_a, ϵ_a) in ((0.3, 0.2), (0.0, 0.2), (0.3, 0.0)),
+                (σ_b, ϵ_b) in ((0.25, 0.3), (0.0, 0.3))
+            atom_a = Atom(charge=0.1, σ=σ_a * l_unit, ϵ=ϵ_a * e_unit)
+            atom_b = Atom(charge=-0.2, σ=σ_b * l_unit, ϵ=ϵ_b * e_unit)
+            tile_a = Molly.tile_atom(tile_type, atom_a)
+            tile_b = Molly.tile_atom(tile_type, atom_b)
+            @test tile_a isa tile_type
+            # Without atom type, mass and λ, which no interaction reads
+            @test all(f -> fieldtype(typeof(tile_a), f) === Nothing, (:index, :atom_type, :mass, :λ, :alch_role))
+            @test sizeof(tile_a) < sizeof(atom_a)
+            for dr_ab in (SVector(0.3, 0.0, 0.0) * l_unit, SVector(0.1, 0.2, 0.15) * l_unit)
+                @test isapprox(ustrip.(force(lj_ta_tile, dr_ab, tile_a, tile_b)),
+                               ustrip.(force(lj_ta, dr_ab, atom_a, atom_b));
+                               rtol=1e-12, atol=1e-12)
+                @test isapprox(ustrip(potential_energy(lj_ta_tile, dr_ab, tile_a, tile_b)),
+                               ustrip(potential_energy(lj_ta, dr_ab, atom_a, atom_b));
+                               rtol=1e-12, atol=1e-12)
+            end
+        end
+    end
+    atom_type_f64 = Atom{Int, Float64, Float64, Float64, Float64, Float64}
+    lj_ta_ref = LennardJones(cutoff=DistanceCutoff(0.35))
+    # Other interactions that read σ or ϵ, or none that does, keep the original atoms
+    for inters in ((lj_ta_ref, DoubleExponential(; dexp_kwargs...)),
+                   (lj_ta_ref, LennardJones(σ_mixing=Molly.GeometricMixing())),
+                   (LennardJones(shortcut=nothing),), (CoulombEwald(dist_cutoff=0.35),), ())
+        @test Molly.tile_atom_type(inters, atom_type_f64) == atom_type_f64
+    end
+    atom_type_alch = typeof(Atom(σ=(0.3, 0.2), ϵ=(0.2, 0.1)))
+    @test Molly.tile_atom_type((lj_ta_ref,), atom_type_alch) == atom_type_alch
+    # The tiled atoms have no σ and ϵ, so they can't be mistaken for the original ones
+    tile_type_ref = typeof(Molly.tile_atom(Molly.tile_atom_type((lj_ta_ref,), atom_type_f64),
+                                           Atom(charge=0.1, σ=0.3, ϵ=0.2)))
+    @test !hasfield(tile_type_ref, :σ) && !hasfield(tile_type_ref, :ϵ)
+    @test Molly.resolve_atom_fields((:σ, :ϵ, :charge), tile_type_ref) ==
+                                                                (:σ_part, :sqrt_ϵ, :charge)
+    # Whether interactions given instead of those of the system can read the stored atoms
+    for (inter, can_read) in ((lj_ta_ref, true), (CoulombEwald(dist_cutoff=0.35), true),
+                              (DoubleExponential(; dexp_kwargs...), false),
+                              (LennardJones(σ_mixing=Molly.GeometricMixing()), false))
+        @test Molly.reads_tile_atoms(inter, Molly.LorentzMixing) == can_read
+    end
+    # Fields other than σ, ϵ and charge are stored if an interaction reads them
+    for (inter, field) in ((Gravity(), :mass), (Molly.CoulombScaled(), :λ),
+                           (Molly.CoulombScaled(), :alch_role), (DPDInteraction(), :index))
+        A = Molly.tile_atom_type((lj_ta_ref, inter), atom_type_f64)
+        @test Molly.stores_field(A, field) && !Molly.stores_field(A, :atom_type)
+        @test !Molly.stores_field(Molly.tile_atom_type((lj_ta_ref,), atom_type_f64), field)
+    end
+
+    # An interaction as a tiled kernel with the squared cutoff `r_cut2` evaluates it
+    function tile_inter(inter, r_cut2)
+        cuts = Molly.kernel_cuts((inter,), Val(r_cut2))
+        return only(Molly.tile_interactions((inter,), Val(true), cuts))
+    end
+
+    # The tiled kernels leave out the cutoff test of interactions that reach their own cutoff,
+    #   with the same results for pairs within the cutoff
+    r_cut = 0.35u"nm"
+    for cutoff in (DistanceCutoff(r_cut), ShiftedPotentialCutoff(r_cut),
+                   ShiftedForceCutoff(r_cut), CubicSplineCutoff(0.25u"nm", r_cut),
+                   PolynomialCutoff(0.25u"nm", r_cut))
+        lj = LennardJones(cutoff=cutoff)
+        lj_tile = tile_inter(lj, r_cut^2)
+        @test lj_tile.cutoff isa Molly.KernelCutoff
+        @test tile_inter(lj, (0.3u"nm")^2).cutoff isa Molly.KernelCutoff
+        @test tile_inter(lj, (0.4u"nm")^2).cutoff === cutoff
+        for dr in (SVector(0.2, 0.0, 0.0)u"nm", dr12)
+            @test force(lj_tile, dr, a1, a2) == force(lj, dr, a1, a2)
+            @test potential_energy(lj_tile, dr, a1, a2) == potential_energy(lj, dr, a1, a2)
+        end
+    end
+    # Testing r² instead of r gives the same force, and other cutoffs get the public call
+    for cutoff in (NoCutoff(), DistanceCutoff(0.35), ShiftedForceCutoff(0.35),
+                   CubicSplineCutoff(0.25, 0.35)), r in (0.2, 0.3, 0.4)
+        params = (0.3^2, 0.2)
+        @test Molly.force_cutoff_r2(cutoff, LennardJones(), r, r^2, params) ==
+              Molly.force_cutoff(cutoff, LennardJones(), r, params)
+    end
+
+    inter_kwargs(I) = (;)
+    inter_kwargs(::Type{Mie}) = (m=6, n=12)
+    inter_kwargs(::Type{<:Union{DoubleExponential, DoubleExponentialSoftCore}}) = dexp_kwargs
+    cutoff_types = (LennardJones, Molly.LennardJonesScaled, LennardJonesSoftCoreBeutler,
+                    LennardJonesSoftCoreGapsys, AshbaughHatch, SoftSphere, Mie, Buckingham,
+                    DoubleExponential, DoubleExponentialSoftCore, Coulomb,
+                    Molly.CoulombScaled, CoulombSoftCoreBeutler, CoulombSoftCoreGapsys,
+                    Yukawa, Gravity)
+    rf_types = (CoulombReactionField, Molly.CoulombReactionFieldScaled,
+                CoulombSoftCoreBeutlerReactionField, CoulombSoftCoreGapsysReactionField)
+    ewald_types = (CoulombEwald, Molly.CoulombEwaldScaled, CoulombSoftCoreBeutlerEwald,
+                   CoulombSoftCoreGapsysEwald)
+    for inter in (
+            (I(; inter_kwargs(I)..., cutoff=DistanceCutoff(r_cut)) for I in cutoff_types)...,
+            (I(dist_cutoff=r_cut, solute_dielectric=2.0) for I in rf_types)...,
+            (I(dist_cutoff=r_cut, approximate_erfc=approx) for approx in (false, true)
+                                                           for I in ewald_types)...,
+        )
+        field = (hasproperty(inter, :cutoff) ? :cutoff : :dist_cutoff)
+        inter_tile = tile_inter(inter, r_cut^2)
+        @test getproperty(inter_tile, field) isa Molly.KernelCutoff
+        @test getproperty(tile_inter(inter, (0.4u"nm")^2), field) ===
+                                                                    getproperty(inter, field)
+        inter isa Union{Buckingham, Gravity} && continue # Need other atoms or units
+        for special in (false, true)
+            @test force(inter_tile, dr12, a1, a2, u"kJ * mol^-1 * nm^-1", special) ==
+                  force(inter, dr12, a1, a2, u"kJ * mol^-1 * nm^-1", special)
+            @test potential_energy(inter_tile, dr12, a1, a2, u"kJ * mol^-1", special) ==
+                  potential_energy(inter, dr12, a1, a2, u"kJ * mol^-1", special)
+        end
+    end
+
     @test  use_neighbors(LennardJones())
     @test !use_neighbors(LennardJones(use_neighbors=false))
     @test  use_neighbors(DoubleExponential(; dexp_kwargs...))
