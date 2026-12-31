@@ -697,6 +697,12 @@ function write_pdb_coords(output, sys, correction=:pbc, atom_inds_arg=Int[], exc
     end
 end
 
+# The name of the format Chemfiles writes, without any compression, e.g. "XYZ" for "a.xyz.gz"
+function chemfiles_format_name(filepath, format)
+    full_format = (isempty(format) ? Chemfiles.guess_format(filepath) : format)
+    return uppercase(strip(first(split(full_format, '/'))))
+end
+
 function write_chemfiles!(topology, filepath, sys, format, correction, atom_inds_arg, excluded_res,
                           write_velocities, write_boundary, calc_topology, append)
     calc_topology && check_atoms_data(sys)
@@ -716,10 +722,18 @@ function write_chemfiles!(topology, filepath, sys, format, correction, atom_inds
                                 "be valid indices in the system"))
         end
         atoms_cpu = from_device(sys.atoms)
+        format_name = chemfiles_format_name(filepath, format)
+        # XYZ has the element in the place of the atom name, CIF and mmCIF have it in the
+        #   place of the atom type
+        element_as_name = (format_name == "XYZ")
+        element_as_type = (format_name in ("CIF", "MMCIF"))
         for si in atom_inds
             atom, atom_data = atoms_cpu[si], sys.atoms_data[si]
-            at = Chemfiles.Atom(atom_data.atom_name)
-            Chemfiles.set_type!(at, atom_data.atom_type)
+            has_element = (atom_data.element != "?")
+            name = (element_as_name && has_element ? atom_data.element : atom_data.atom_name)
+            type = (element_as_type && has_element ? atom_data.element : atom_data.atom_type)
+            at = Chemfiles.Atom(name)
+            Chemfiles.set_type!(at, type)
             Chemfiles.set_mass!(at, Float64(ustrip(mass(atom))))
             Chemfiles.set_charge!(at, Float64(charge(atom)))
             Chemfiles.add_atom!(topology, at)

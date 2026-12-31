@@ -666,6 +666,42 @@ end
         @test_throws ArgumentError write_structure(fp, sys_no_data)
         @test !isfile(fp)
     end
+
+    # XYZ, CIF and mmCIF files are written with element symbols where the element is known
+    sys_el = System(
+        atoms=[Atom(mass=12.0u"g/mol"), Atom(mass=1.0u"g/mol")],
+        coords=[SVector(1.0, 1.0, 1.0)u"nm", SVector(1.1, 1.0, 1.0)u"nm"],
+        boundary=CubicBoundary(3.0u"nm"),
+        atoms_data=[
+            AtomData(atom_type="CX", atom_name="CA", res_name="GLY", element="C"),
+            AtomData(atom_type="XT", atom_name="X1", res_name="GLY"), # Unknown element
+        ],
+    )
+    xyz_symbols(fp) = [first(split(l)) for l in readlines(fp)[3:4]]
+    cif_fields(fp) = [split(l)[1:2] for l in readlines(fp) if startswith(l, r"CA |X1 ")]
+    mmcif_fields(fp) = [split(l)[3:4] for l in readlines(fp) if startswith(l, "HETATM")]
+
+    fp = tempname() * ".xyz"
+    write_structure(fp, sys_el)
+    @test xyz_symbols(fp) == ["C", "X1"]
+    fp = tempname() * ".cif"
+    write_structure(fp, sys_el)
+    @test cif_fields(fp) == [["CA", "C"], ["X1", "XT"]]
+    fp = tempname() * ".mmcif"
+    write_structure(fp, sys_el)
+    @test mmcif_fields(fp) == [["C", "CA"], ["XT", "X1"]]
+    # The format can be given rather than guessed from the file path
+    fp = tempname() * ".txt"
+    write_structure(fp, sys_el; format="xyz")
+    @test xyz_symbols(fp) == ["C", "X1"]
+    fp = tempname() * ".xyz"
+    Molly.log_property!(TrajectoryWriter(1, fp), sys_el, nothing, 0)
+    @test xyz_symbols(fp) == ["C", "X1"]
+    # Other formats keep the atom name and type
+    fp = tempname() * ".mol2"
+    write_structure(fp, sys_el)
+    mol2 = read(fp, String)
+    @test occursin("CA", mol2) && occursin("CX", mol2)
 end
 
 @testset "Time correlation logger" begin
